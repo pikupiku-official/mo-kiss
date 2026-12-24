@@ -36,7 +36,7 @@ def get_audio_duration(path: str) -> float | None:
                     return max(0.0, source.getnframes() / float(rate))
         ensure_mixer()
         return max(0.0, float(pygame.mixer.Sound(path).get_length()))
-    except (OSError, wave.Error, pygame.error, TypeError, ValueError):
+    except (OSError, EOFError, wave.Error, pygame.error, TypeError, ValueError):
         return None
 
 

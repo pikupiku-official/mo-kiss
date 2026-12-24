@@ -12,7 +12,7 @@ from .data_normalizer import normalize_dialogue_data
 from .ir_builder import build_ir_from_normalized, dump_ir_json, get_ir_dump_path
 from core.ui.loading_screen import report_loading_progress
 
-def initialize_game(dialogue_file="events/E001.ks"):
+def initialize_game(dialogue_file="events/E001.ks", *, story_flags_path=None, require_script=False):
     """ゲームの初期化を行う
 
     Args:
@@ -36,7 +36,7 @@ def initialize_game(dialogue_file="events/E001.ks"):
     # 各マネージャーの初期化
     bgm_manager = BGMManager(DEBUG)
     se_manager = SEManager(DEBUG)
-    dialogue_loader = DialogueLoader(DEBUG)
+    dialogue_loader = DialogueLoader(DEBUG, story_flags_path=story_flags_path)
     image_manager = ImageManager(DEBUG, cache_bytes=64 * 1024 * 1024)
     text_renderer = TextRenderer(screen, DEBUG)
     choice_renderer = ChoiceRenderer(screen, DEBUG)
@@ -70,7 +70,10 @@ def initialize_game(dialogue_file="events/E001.ks"):
     # 会話データの読み込みと正規化（最適化）
     try:
         print("会話データ読み込み中...")
-        raw_dialogue_data = dialogue_loader.load_dialogue_from_ks(dialogue_file)
+        if require_script:
+            raw_dialogue_data = dialogue_loader.load_dialogue_from_ks(dialogue_file, strict=True)
+        else:
+            raw_dialogue_data = dialogue_loader.load_dialogue_from_ks(dialogue_file)
         
         if DEBUG:
             print(f"game_manager.py: ロードされた生データ数: {len(raw_dialogue_data) if raw_dialogue_data else 0}")
@@ -86,13 +89,19 @@ def initialize_game(dialogue_file="events/E001.ks"):
                     print(f"game_manager.py: 正規化後の最初: {dialogue_data[0]}")
             
             if not dialogue_data:
+                if require_script:
+                    raise ValueError(f"会話データが空です: {dialogue_file}")
                 print("game_manager.py: 警告 - 正規化後のデータが空です")
                 dialogue_data = get_default_normalized_dialogue()
         else:
+            if require_script:
+                raise ValueError(f"会話データが空です: {dialogue_file}")
             print("game_manager.py: 警告 - 生データが空のためデフォルトデータを使用")
             dialogue_data = get_default_normalized_dialogue()
             
     except Exception as e:
+        if require_script:
+            raise
         print(f"対話データの読み込みに失敗しました: {e}")
         if DEBUG:
             import traceback
@@ -196,12 +205,10 @@ def initialize_game(dialogue_file="events/E001.ks"):
         'cg_state': cg_state,
         'show_face_parts': True,
         'show_text': True,
-        'seed_dialogue_session': None,
         'current_paragraph': 0,
         'active_characters': [],
         'last_dialogue_logged': False
     }
-
     from .character_images import prepare_character_images
     prepare_character_images(game_state)
     return game_state

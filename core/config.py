@@ -8,6 +8,13 @@ import random
 import time
 
 from PyQt5.QtWidgets import QApplication
+from core.path_utils import TITLE_IMAGE_PATH
+
+# The editor and its preview subprocess share this Qt initialization.
+# The built-in Windows plugin path can lose Japanese characters.
+if sys.platform == "win32":
+    import PyQt5
+    QApplication.addLibraryPath(os.path.join(os.path.dirname(PyQt5.__file__), "Qt5", "plugins"))
 
 # PyQt5アプリケーションのグローバル変数
 _qt_app = None
@@ -105,6 +112,8 @@ SCALE = 1.0
 
 DEBUG = True
 USE_IR = True
+# 日程から起動する本編の会話表示。legacy で従来のスクロール表示に戻す。
+DIALOGUE_STYLE = os.environ.get("MOKISS_DIALOGUE_STYLE", "win95").strip().lower()
 IR_DUMP_JSON = True  # Write IR JSON to disk when True.
 IR_DUMP_DIR = "debug/ir"
 CHARA_TRANSITION_DEFAULT_MS = 150
@@ -113,7 +122,6 @@ CHARA_TORSO_CROSSFADE_DEFAULT_MS = 300
 
 # タイトル画面設定
 SHOW_TITLE_SCREEN = True            # タイトル画面を表示するかどうか（デバッグ時はFalseに）
-TITLE_IMAGE_PATH = "images/UI/title.png"  # タイトル背景画像のパス
 TITLE_TEXT = "PRESS ANY KEY"        # タイトル画面のテキスト
 TITLE_TEXT_COLOR = (255, 255, 255)  # タイトルテキストの色
 TITLE_TEXT_Y_OFFSET = 100           # 画面中央からのY軸オフセット（下向き正数）
@@ -133,29 +141,8 @@ FONT_EFFECTS = {
 # テキスト表示設定（仮想解像度1920x1080基準のピクセル値）
 TEXT_COLOR = (255, 255, 255)
 TEXT_COLOR_FEMALE = (255, 200, 255)  # 女性キャラ用テキスト色（ピンク系）
-SEED_TEXT_COLOR = (105, 210, 255)
-SEED_TEXT_HOVER_COLOR = (170, 235, 255)
-SEED_INPUT_CONFIG = {
-    # Dialogue-grid layout. The first row is the fixed prompt; the following
-    # rows are an auto-scrolling input viewport.
-    "max_length": 120,
-    "prompt_lines": 1,
-    "input_lines": 2,
-    "chars_per_line": 20,
-    "cursor_blink_ms": 500,
-    "composition_underline_width": 2,
-    "debug_debounce_ms": 500,
-    "seed_list_key": "f9",
-    "debug_toggle_key": "f8",
-    # Bare B must remain available to the romanized Japanese IME while the
-    # answer field is focused. The ordinary dialogue shortcut stays B; seed
-    # input uses Ctrl+B for the same backlog.
-    "input_backlog_key": "b",
-    "input_backlog_requires_ctrl": True,
-    "seed_list_dim_alpha": 190,
-    "masked_color": (135, 145, 155),
-    "debug_color": (125, 225, 150),
-}
+DEBUG_TOGGLE_KEY = "f8"
+DEBUG_COLOR = (125, 225, 150)
 
 
 def get_configured_key(key_name):
@@ -421,19 +408,19 @@ def virtual_to_window_rect(rect):
     )
 
 # ゲーム初期化時に呼び出す
-def init_game():
+def init_game(window_size=None, caption="ビジュアルノベル", *, window_flags=pygame.RESIZABLE):
     init_qt_application()
     # Pygameの最適化設定
     pygame.mixer.pre_init(frequency=22050, size=-16, channels=2, buffer=1024)
     pygame.init()
     set_window_position(X_POS, Y_POS)
-    _recalculate_screen_metrics(WINDOW_WIDTH, WINDOW_HEIGHT)
+    _recalculate_screen_metrics(*(window_size or (WINDOW_WIDTH, WINDOW_HEIGHT)))
     
     # ウィンドウのタイトルを設定
-    pygame.display.set_caption("ビジュアルノベル")
+    pygame.display.set_caption(caption)
     
     # ウィンドウモードでウィンドウサイズを設定
-    screen = pygame.display.set_mode((WINDOW_SURFACE_WIDTH, WINDOW_SURFACE_HEIGHT), pygame.RESIZABLE)
+    screen = pygame.display.set_mode((WINDOW_SURFACE_WIDTH, WINDOW_SURFACE_HEIGHT), window_flags)
     
     # デバッグ出力削除（パフォーマンス向上）
     

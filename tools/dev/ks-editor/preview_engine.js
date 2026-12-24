@@ -331,7 +331,7 @@
       state.fade = { color: p.color || "black", opacity: number(p.opacity, 0) };
       return;
     }
-    if (["if", "endif", "flag_set", "event_control", "standalone_step", "ruby", "wait", "stop", "seed", "seed_dialogue", "seed_answer"].includes(type)) return;
+    if (["if", "endif", "flag_set", "event_control", "standalone_step", "ruby", "wait", "stop"].includes(type)) return;
     if (!type || type === "scroll_stop" || type === "female") return;
     // 旧形式の演出メモ（例: [沙那子　驚き顔に変化]）は、本文編集を止める警告にしない。
     if (Object.prototype.hasOwnProperty.call(p, "value") || Object.keys(p).length === 0) return;

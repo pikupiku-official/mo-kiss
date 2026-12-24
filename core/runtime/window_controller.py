@@ -7,6 +7,8 @@ from pathlib import Path
 import pygame
 
 from core import config
+from core.runtime.native_window import WindowsWindow
+from core.runtime.window_frame import GameWindowFrame
 
 
 class WindowController:
@@ -17,9 +19,15 @@ class WindowController:
     POINTER_IDLE_DELAY_MS = 700
     POINTER_FADE_MS = 400
 
-    def __init__(self, window_surface: pygame.Surface, virtual_screen: pygame.Surface):
+    def __init__(self, window_surface: pygame.Surface, virtual_screen: pygame.Surface, *, pixel_size=None):
         self.window_surface = window_surface
         self.virtual_screen = virtual_screen
+        self._pixel_frame = pygame.Surface(pixel_size).convert(virtual_screen) if pixel_size else None
+        self._frame = None
+        self._native_window = None
+        self._restore_bounds = None
+        self._minimized = False
+        self._surface_size = window_surface.get_size()
         self.is_fullscreen = bool(window_surface.get_flags() & pygame.FULLSCREEN)
         self.windowed_size = None if self.is_fullscreen else window_surface.get_size()
         self.pointer_image = self._load_pointer_image()
@@ -27,6 +35,17 @@ class WindowController:
         self._scaled_pointer_key = None
         self._pointer_last_position = None
         self._pointer_last_activity_ms = pygame.time.get_ticks()
+        self._frame_cursor = None
+        if pixel_size and pygame.display.get_surface() is window_surface:
+            self._native_window = WindowsWindow.from_display()
+        if self._native_window is not None:
+            pygame.font.init()
+            self._frame = GameWindowFrame(
+                self._native_window, pygame.display.get_caption()[0], pixel_size,
+                self.POINTER_PATH.with_name("title.png"),
+            )
+        if self._pixel_frame is not None:
+            self._set_window_metrics(*window_surface.get_size())
         if self.pointer_image is not None:
             try:
                 pygame.mouse.set_visible(False)
@@ -87,6 +106,14 @@ class WindowController:
         """Collect events and consume window-management shortcuts/events."""
         events = []
         for event in pygame.event.get():
+            if self._pixel_frame is not None:
+                if event.type == pygame.WINDOWMINIMIZED:
+                    self._minimized = True
+                    if self._frame is not None:
+                        self._frame.cancel_interaction()
+                elif event.type == pygame.WINDOWRESTORED:
+                    self._minimized = False
+                    self._sync_display_surface()
             if event.type in (
                 pygame.MOUSEMOTION,
                 pygame.MOUSEBUTTONDOWN,
@@ -100,24 +127,51 @@ class WindowController:
                     from core.services.settings_manager import get_settings_manager
                     get_settings_manager().set("fullscreen", self.is_fullscreen)
                 continue
-            if event.type == pygame.VIDEORESIZE:
+            native_resize = self._pixel_frame is not None and event.type in (pygame.WINDOWRESIZED, pygame.WINDOWSIZECHANGED)
+            if event.type == pygame.VIDEORESIZE or native_resize:
                 self.handle_resize_event(event)
                 continue
+            if self._frame is not None and not self._minimized:
+                try:
+                    handled = self._frame.handle(event, self.window_surface.get_rect(), fullscreen=self.is_fullscreen)
+                except (OSError, pygame.error) as exc:
+                    self._frame.cancel_interaction()
+                    print(f"[WINDOW] {exc}")
+                    handled = True
+                if handled:
+                    continue
             events.append(self.normalize_event(event))
         return events
 
     def present_virtual_screen(self):
         """Scale and letterbox the virtual screen onto the real window."""
+        if self._pixel_frame is not None and not self._sync_display_surface():
+            return False
         self.window_surface.fill((0, 0, 0))
-        scaled = pygame.transform.smoothscale(
-            self.virtual_screen,
-            (config.WINDOW_CONTENT_WIDTH, config.WINDOW_CONTENT_HEIGHT),
+        viewport = pygame.Rect(
+            config.WINDOW_OFFSET_X, config.WINDOW_OFFSET_Y,
+            config.WINDOW_CONTENT_WIDTH, config.WINDOW_CONTENT_HEIGHT,
         )
-        self.window_surface.blit(
-            scaled,
-            (config.WINDOW_OFFSET_X, config.WINDOW_OFFSET_Y),
-        )
-        self._draw_pointer()
+        if self._pixel_frame is None:
+            scaled = pygame.transform.smoothscale(self.virtual_screen, viewport.size)
+        else:
+            pygame.transform.scale(self.virtual_screen, self._pixel_frame.get_size(), self._pixel_frame)
+            scaled = pygame.transform.scale(self._pixel_frame, viewport.size)
+
+        frame = self._frame if not self.is_fullscreen else None
+        client = frame.client_rect(self.window_surface.get_rect()) if frame is not None else None
+        if client:
+            previous_clip = self.window_surface.get_clip()
+            self.window_surface.set_clip(previous_clip.clip(client))
+            try:
+                self.window_surface.blit(scaled, viewport.topleft)
+                self._draw_pointer()
+            finally:
+                self.window_surface.set_clip(previous_clip)
+            frame.render(self.window_surface, fullscreen=False)
+        else:
+            self.window_surface.blit(scaled, viewport.topleft)
+            self._draw_pointer()
         from dialogue.render_monitor import trace_event, surface_summary
         trace_event(
             "window_frame_present",
@@ -125,6 +179,47 @@ class WindowController:
             virtual_surface=surface_summary(self.virtual_screen),
             window_surface=surface_summary(self.window_surface),
         )
+        return True
+
+    def _sync_display_surface(self):
+        if self._minimized or not pygame.display.get_init():
+            return False
+        try:
+            surface = pygame.display.get_surface()
+            if surface is None:
+                return False
+            size = surface.get_size()
+        except pygame.error:
+            # Display events can arrive while SDL has no usable client surface.
+            return False
+        if min(size) <= 0:
+            return False
+        if surface is not self.window_surface or size != self._surface_size:
+            self.window_surface = surface
+            self._surface_size = size
+            self._set_window_metrics(*size)
+        return True
+
+    def _set_window_metrics(self, width, height):
+        config._recalculate_screen_metrics(width, height)
+        if self._pixel_frame is None:
+            return
+        frame_width, frame_height = self._pixel_frame.get_size()
+        bounds = pygame.Rect(0, 0, width, height)
+        client = self._frame.client_rect(bounds) if self._frame is not None and not self.is_fullscreen else bounds
+        if not client.width or not client.height:
+            client = bounds
+        scale = min(client.w // frame_width, client.h // frame_height)
+        if scale:
+            config.WINDOW_CONTENT_WIDTH = frame_width * scale
+            config.WINDOW_CONTENT_HEIGHT = frame_height * scale
+        else:
+            # External display changes can temporarily leave less than 640×480.
+            fitting_scale = min(client.w / frame_width, client.h / frame_height)
+            config.WINDOW_CONTENT_WIDTH = max(1, int(frame_width * fitting_scale))
+            config.WINDOW_CONTENT_HEIGHT = max(1, int(frame_height * fitting_scale))
+        config.WINDOW_OFFSET_X = client.x + (client.w - config.WINDOW_CONTENT_WIDTH) // 2
+        config.WINDOW_OFFSET_Y = client.y + (client.h - config.WINDOW_CONTENT_HEIGHT) // 2
 
     def _draw_pointer(self):
         """Draw the pointer with its fingertip fixed to the real mouse position."""
@@ -132,6 +227,18 @@ class WindowController:
             return
 
         mouse_position = pygame.mouse.get_pos()
+        if self._frame is not None:
+            cursor = None if self.is_fullscreen else self._frame.cursor_at(mouse_position, self.window_surface.get_rect(), fullscreen=False)
+            if cursor != self._frame_cursor:
+                pygame.mouse.set_visible(cursor is not None)
+                if cursor is not None:
+                    try:
+                        pygame.mouse.set_cursor(cursor)
+                    except pygame.error:
+                        pass
+                self._frame_cursor = cursor
+            if cursor is not None:
+                return
         if mouse_position != self._pointer_last_position:
             self._mark_pointer_active(mouse_position)
 
@@ -180,12 +287,15 @@ class WindowController:
 
     def handle_resize_event(self, event):
         """Apply a resizable-window event without leaving fullscreen."""
+        if self._pixel_frame is not None:
+            self._sync_display_surface()
+            return
         if self.is_fullscreen:
             width, height = self.window_surface.get_size()
-            config._recalculate_screen_metrics(width, height)
+            self._set_window_metrics(width, height)
             return
 
-        config._recalculate_screen_metrics(event.w, event.h)
+        self._set_window_metrics(event.w, event.h)
         self.window_surface = pygame.display.set_mode(
             (config.WINDOW_SURFACE_WIDTH, config.WINDOW_SURFACE_HEIGHT),
             pygame.RESIZABLE,
@@ -198,6 +308,23 @@ class WindowController:
 
     def toggle_fullscreen(self):
         """Toggle fullscreen mode while remembering the windowed size."""
+        if self._native_window is not None:
+            self._frame.cancel_interaction()
+            try:
+                if self.is_fullscreen:
+                    self._native_window.move(self._restore_bounds)
+                    self._restore_bounds = None
+                else:
+                    restore = self._native_window.bounds()
+                    self._native_window.move(self._native_window.monitor_bounds(work_area=False))
+                    self._restore_bounds = restore
+            except (OSError, pygame.error) as exc:
+                print(f"[WINDOW] fullscreen: {exc}")
+                return
+            self.is_fullscreen = not self.is_fullscreen
+            self._sync_display_surface()
+            self._set_window_metrics(*self._surface_size)
+            return
         if self.is_fullscreen:
             width, height = self.windowed_size or (
                 config.WINDOW_WIDTH,
@@ -217,7 +344,8 @@ class WindowController:
             self.is_fullscreen = True
 
         width, height = self.window_surface.get_size()
-        config._recalculate_screen_metrics(width, height)
+        self._surface_size = (width, height)
+        self._set_window_metrics(width, height)
         mode = "fullscreen" if self.is_fullscreen else "windowed"
         print(f"[WINDOW] {mode} -> {width}x{height}")
 

@@ -60,8 +60,6 @@ def test_text_renderer_reserves_the_completed_dialogue_line_count_up_front():
     renderer.name_manager = type(
         "Names", (), {"substitute_variables": lambda self, value: value or ""}
     )()
-    renderer.seed_manager = None
-    renderer.seed_event_id = None
     renderer.backlog_manager = None
     renderer.scroll_manager = ScrollSpy()
     renderer.max_display_lines = 3
@@ -91,8 +89,6 @@ def test_unnamed_text_can_start_scroll_mode_with_previous_text():
     renderer.name_manager = type(
         "Names", (), {"substitute_variables": lambda self, value: value or ""}
     )()
-    renderer.seed_manager = None
-    renderer.seed_event_id = None
     renderer.backlog_manager = None
     renderer.scroll_manager = ScrollSpy()
     renderer.max_display_lines = 3
@@ -126,8 +122,6 @@ def test_text_steps_are_recorded_once_and_empty_steps_do_nothing():
     renderer.name_manager = type(
         "Names", (), {"substitute_variables": lambda self, value: value or ""}
     )()
-    renderer.seed_manager = None
-    renderer.seed_event_id = None
     renderer.backlog_manager = BacklogSpy()
     renderer.scroll_manager = ScrollSpy()
     renderer.max_chars_per_line = 20
@@ -178,7 +172,6 @@ def test_normal_dialogue_renderer_draws_only_the_new_set():
     renderer.text_start_y = 0
     renderer.text_line_height = 1
     renderer.ruby_h = 0
-    renderer.seed_hit_rects = []
     renderer.debug = False
     renderer.scroll_manager = type(
         "Scroll", (), {"is_scroll_mode": lambda self: False}
@@ -186,7 +179,6 @@ def test_normal_dialogue_renderer_draws_only_the_new_set():
     renderer.screen = type("Screen", (), {"blit": lambda self, surface, pos: None})()
     renderer._wrap_text = lambda text: ["1", "2", "3", "4"]
     renderer._render_stable_text_line = lambda line, color: drawn.append(line) or object()
-    renderer._record_seed_hit_rects = lambda *args: None
 
     renderer.render_paragraph()
 
@@ -207,7 +199,6 @@ def test_scroll_dialogue_renderer_draws_only_the_new_set():
     renderer.text_start_y = 0
     renderer.text_line_height = 1
     renderer.ruby_h = 0
-    renderer.seed_hit_rects = []
     renderer.debug = False
     renderer.scroll_manager = type(
         "Scroll",
@@ -224,7 +215,6 @@ def test_scroll_dialogue_renderer_draws_only_the_new_set():
     renderer.screen = type("Screen", (), {"blit": lambda self, surface, pos: None})()
     renderer._wrap_text = lambda text: [text]
     renderer._render_stable_text_line = lambda line, color: drawn.append(line) or object()
-    renderer._record_seed_hit_rects = lambda *args: None
 
     renderer.render_scroll_text()
 

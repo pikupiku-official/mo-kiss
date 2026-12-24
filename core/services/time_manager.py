@@ -1,6 +1,6 @@
 import json
 import os
-from datetime import datetime, timedelta
+from datetime import date
 from core.path_utils import get_current_state_dir
 
 
@@ -39,21 +39,19 @@ def format_game_datetime(year, month, day, weekday, period):
     return f"{format_game_date(year, month, day, weekday)}{period}"
 
 class TimeManager:
-    """時間帯・日付管理システム"""
+    """予定の日付とイベント開始時刻を保存する。"""
     
     def __init__(self, debug=False):
         self.debug = debug
         self.data_file = os.path.join(get_current_state_dir(), "time_state.json")
         
-        # 時間帯の定義
-        self.time_periods = ["朝", "昼", "放課後", "夜"]
         
         # デフォルト値
         self.current_year = 1999
-        self.current_month = 5
-        self.current_day = 31
-        self.current_weekday = 0  # 0=月曜日
-        self.current_period = "朝"  # 朝、昼、放課後
+        self.current_month = 6
+        self.current_day = 6
+        self.current_weekday = 6  # 日曜日
+        self.current_period = ""
         
         # データ読み込み
         self.load_time_state()
@@ -68,7 +66,7 @@ class TimeManager:
                     self.current_month = data.get('month', 5)
                     self.current_day = data.get('day', 31)
                     self.current_weekday = data.get('weekday', 0)
-                    self.current_period = data.get('period', '朝')
+                    self.current_period = data.get('period', '')
                 print(f"[TIME] 時間状態読み込み: {self.get_date_string()} {self.current_period}")
             else:
                 print(f"[TIME] デフォルト時間で初期化: {self.get_date_string()} {self.current_period}")
@@ -91,58 +89,15 @@ class TimeManager:
         except Exception as e:
             print(f"[TIME] 保存エラー: {e}")
     
-    def advance_period(self):
-        """時間帯を一つ進める（朝→昼→放課後→夜→翌日の朝）"""
-        current_index = self.time_periods.index(self.current_period)
-        
-        if current_index < len(self.time_periods) - 1:
-            # 同日内で次の時間帯に進む
-            self.current_period = self.time_periods[current_index + 1]
-            print(f"[TIME] 時間帯進行: {self.current_period}")
-        else:
-            # 夜の場合は翌日の朝に進む
-            self.advance_day()
-            self.current_period = "朝"
-            print(f"[TIME] 翌日に進行: {self.get_date_string()} {self.current_period}")
-        
+    def set_game_date(self, game_date: date):
+        """Set a calendar day at the start of its schedule."""
+        self.current_year, self.current_month, self.current_day = (
+            game_date.year, game_date.month, game_date.day
+        )
+        self.current_weekday = game_date.weekday()
+        self.current_period = ""
         self.save_time_state()
-        return self.current_period
     
-    def advance_day(self):
-        """日付を一日進める"""
-        # 簡易的な日付計算（月末は30日固定）
-        self.current_day += 1
-        if self.current_day > 30:
-            self.current_day = 1
-            self.current_month += 1
-            if self.current_month > 12:
-                self.current_month = 1
-                self.current_year += 1
-        
-        # 曜日を進める
-        self.current_weekday = (self.current_weekday + 1) % 7
-        
-        print(f"[TIME] 日付進行: {self.get_date_string()}")
-    
-    def set_to_morning(self):
-        """朝に設定（寝るときに使用）"""
-        self.advance_day()
-        self.current_period = "朝"
-        self.save_time_state()
-        print(f"[TIME] 朝に設定: {self.get_date_string()} {self.current_period}")
-    
-    def get_current_period(self):
-        """現在の時間帯を取得"""
-        return self.current_period
-    
-    def is_after_school(self):
-        """放課後かどうか判定"""
-        return self.current_period == "放課後"
-    
-    def is_night(self):
-        """夜かどうか判定"""
-        return self.current_period == "夜"
-
     def _to_zenkaku(self, value):
         """半角数字と括弧を全角に変換する"""
         return to_zenkaku(value)

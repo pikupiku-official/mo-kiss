@@ -27,6 +27,7 @@ class SaveSlotScreen(SubsystemBase):
         cancel_action: str = "go_to_menu",
         save_callback=None,
         load_callback=None,
+        access_error=None,
     ):
         if mode not in {"save", "load"}:
             raise ValueError("mode must be 'save' or 'load'")
@@ -37,6 +38,7 @@ class SaveSlotScreen(SubsystemBase):
         self.cancel_action = cancel_action
         self.save_callback = save_callback
         self.load_callback = load_callback
+        self.access_error = access_error
         self.renderer = ChoiceRenderer(screen)
         self.slots = []
         self.choice_list = None
@@ -101,6 +103,7 @@ class SaveSlotScreen(SubsystemBase):
 
     def on_enter(self):
         self.pending_overwrite_index = None
+        self.message = ""
         self.refresh()
 
     def handle_events(self, events=None):
@@ -153,6 +156,10 @@ class SaveSlotScreen(SubsystemBase):
         if not 0 <= index < len(self.slots):
             return None
         slot = self.slots[index]
+        if self.access_error is not None:
+            self.message = self.access_error(slot["slot_name"], self.mode) or ""
+            if self.message:
+                return None
         if self.mode == "load":
             return self._load_choice(index)
         if slot["exists"]:
@@ -284,13 +291,20 @@ class SaveSlotScreen(SubsystemBase):
 class LoadScreen(SaveSlotScreen):
     """Main-menu load screen kept as a compatibility entry point."""
 
-    def __init__(self, screen: pygame.Surface, save_manager=None):
+    def __init__(self, screen: pygame.Surface, save_manager=None, *, access_error=None, load_callback=None):
         super().__init__(
             screen,
             mode="load",
             save_manager=save_manager,
+            access_error=access_error,
+            load_callback=load_callback,
             cancel_action="go_to_menu",
         )
+
+    def _load_choice(self, index):
+        if super()._load_choice(index):
+            return "continue_game"
+        return None
 
 
 class SaveScreen(SaveSlotScreen):

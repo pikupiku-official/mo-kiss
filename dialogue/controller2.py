@@ -5,7 +5,6 @@ from core.config import (
     get_configured_key,
     DEBUG,
     FONT_EFFECTS,
-    SEED_INPUT_CONFIG,
 )
 from .character_manager import update_character_animations
 from .background_manager import update_background_animation
@@ -92,12 +91,6 @@ def handle_mouse_click(game_state, mouse_pos, screen):
     if not game_state['show_text']:
         return
 
-    text_renderer = game_state.get('text_renderer')
-    seed_id = text_renderer.seed_at(mouse_pos) if text_renderer else None
-    if seed_id and _start_seed_dialogue(game_state, seed_id):
-        print(f"[SEED] 会話分岐を開始: {seed_id}")
-        return
-
     # 選択肢が表示中の場合、選択肢をクリック処理
     choice_renderer = game_state['choice_renderer']
     if choice_renderer.is_choice_showing():
@@ -169,53 +162,6 @@ def handle_mouse_click(game_state, mouse_pos, screen):
         print("[CLICK] 選択肢表示中のため通常クリック処理は無効")
 
 
-def _show_seed_dialogue_line(game_state, line):
-    """Display one seed branch line through the ordinary dialogue renderer."""
-    text_renderer = game_state['text_renderer']
-    text_renderer.set_dialogue(
-        line.get('text', ''),
-        line.get('speaker', ''),
-        should_scroll=text_renderer.scroll_manager.is_scroll_mode(),
-        background=None,
-        active_characters=game_state.get('active_characters', []),
-        force_female=bool(line.get('force_female', False)),
-    )
-
-
-def _start_seed_dialogue(game_state, seed_id):
-    """Start an optional KS-authored branch after the clicked seed line."""
-    if game_state.get('seed_dialogue_session') is not None:
-        return False
-    text_renderer = game_state.get('text_renderer')
-    if text_renderer is None:
-        return False
-    lines = text_renderer.get_seed_dialogue_lines(seed_id)
-    if not lines:
-        return False
-    game_state['seed_dialogue_session'] = {
-        'seed_id': seed_id,
-        'lines': lines,
-        'index': 0,
-    }
-    _show_seed_dialogue_line(game_state, lines[0])
-    return True
-
-
-def _advance_seed_dialogue(game_state):
-    """Advance an optional branch, then continue with the next main paragraph."""
-    session = game_state.get('seed_dialogue_session')
-    if not session:
-        return None
-    next_index = int(session.get('index', 0)) + 1
-    lines = session.get('lines') or []
-    if next_index < len(lines):
-        session['index'] = next_index
-        _show_seed_dialogue_line(game_state, lines[next_index])
-        return True
-
-    game_state['seed_dialogue_session'] = None
-    return advance_to_next_dialogue(game_state)
-
 def _discard_blocked_gameplay_events(game_state, events):
     """Drop stale advances while retaining escape/backlog window controls."""
     blocked = is_input_blocked(game_state)
@@ -250,100 +196,6 @@ def handle_events(game_state, screen, events=None):
         return False  # KSファイル終了を通知
 
     events = pygame.event.get() if events is None else events
-    seed_answer_overlay = game_state.get("seed_answer_overlay")
-    seed_list_overlay = game_state.get("seed_list_overlay")
-
-    remaining_events = []
-    for event in events:
-        if (
-            seed_list_overlay is not None
-            and event.type == pygame.KEYDOWN
-            and event.key == get_configured_key(SEED_INPUT_CONFIG['seed_list_key'])
-            and not getattr(event, "repeat", False)
-            and not (
-                seed_answer_overlay is not None
-                and seed_answer_overlay.is_composing
-            )
-        ):
-            showing = seed_list_overlay.toggle()
-            backlog = game_state.get("backlog_manager")
-            if showing and backlog is not None and backlog.is_showing_backlog():
-                backlog.toggle_backlog()
-            if seed_answer_overlay is not None:
-                if showing:
-                    seed_answer_overlay.suspend()
-                elif not game_state.get("seed_system_message"):
-                    seed_answer_overlay.resume()
-            continue
-        remaining_events.append(event)
-    events = remaining_events
-
-    if seed_list_overlay is not None and seed_list_overlay.is_showing:
-        for event in events:
-            if event.type == pygame.QUIT:
-                return False
-            seed_list_overlay.handle_event(event)
-        return True
-
-    seed_system_message = game_state.get("seed_system_message")
-    if seed_answer_overlay is not None and seed_system_message:
-        for event in events:
-            if event.type == pygame.QUIT:
-                seed_answer_overlay.close()
-                return False
-            if event.type == pygame.KEYDOWN and event.key in (
-                pygame.K_RETURN,
-                pygame.K_KP_ENTER,
-            ):
-                text_renderer = game_state.get("text_renderer")
-                if text_renderer is not None and text_renderer.is_displaying():
-                    text_renderer.skip_text()
-                else:
-                    game_state["seed_system_message"] = None
-                    seed_answer_overlay.resume()
-        return True
-
-    if seed_answer_overlay is not None:
-        for event in events:
-            if event.type == pygame.QUIT:
-                seed_answer_overlay.close()
-                return False
-            if (
-                event.type == pygame.KEYDOWN
-                and event.key == get_configured_key(
-                    SEED_INPUT_CONFIG['input_backlog_key']
-                )
-                and (
-                    not SEED_INPUT_CONFIG['input_backlog_requires_ctrl']
-                    or int(getattr(event, "mod", 0) or 0) & pygame.KMOD_CTRL
-                )
-                and not seed_answer_overlay.is_composing
-            ):
-                backlog = game_state.get("backlog_manager")
-                if backlog is not None:
-                    backlog.toggle_backlog()
-                    if backlog.is_showing_backlog():
-                        seed_answer_overlay.suspend()
-                    else:
-                        seed_answer_overlay.resume()
-                continue
-            backlog = game_state.get("backlog_manager")
-            if backlog is not None and backlog.is_showing_backlog():
-                backlog.handle_input(event)
-                continue
-            overlay_event = event
-            if hasattr(event, "pos"):
-                event_values = dict(event.dict)
-                event_values["pos"] = _to_virtual_mouse_pos(
-                    event.pos, screen, game_state
-                )
-                overlay_event = pygame.event.Event(event.type, event_values)
-            answer = seed_answer_overlay.handle_event(overlay_event)
-            if answer is not None:
-                _submit_seed_answer(game_state, answer)
-                break
-        return True
-
     # pygame.event.get() has already drained the queue. Discarding here makes
     # blocked Enter/clicks impossible to replay after the transition unlocks.
     events = _discard_blocked_gameplay_events(game_state, events)
@@ -374,7 +226,6 @@ def handle_events(game_state, screen, events=None):
             # event.posを使用（event_editorから座標変換されたイベントに対応）
             mouse_pos = _to_virtual_mouse_pos(event.pos, screen, game_state)
             game_state['choice_renderer'].handle_mouse_motion(mouse_pos)
-            game_state['text_renderer'].update_seed_hover(mouse_pos)
 
         elif event.type == pygame.MOUSEBUTTONDOWN:
             # マウスクリックの処理
@@ -466,7 +317,7 @@ def handle_enter_key(game_state):
         print("[ENTER] 選択肢表示中のため無効（マウスクリックで選択してください）")
         return
 
-    # A character transition owns the current step, including seed/session
+    # A character transition owns the current step, including page
     # paths. Check before any alternate advance handler so Enter cannot slip
     # through a parallel input route.
     if is_input_blocked(game_state):
@@ -475,13 +326,8 @@ def handle_enter_key(game_state):
 
 
     text_renderer = game_state['text_renderer']
-    if game_state.get('seed_dialogue_session') is not None:
-        if text_renderer.is_displaying():
-            text_renderer.skip_text()
-            return
-        _advance_seed_dialogue(game_state)
+    if getattr(text_renderer, "win95", None) and text_renderer.advance_text_page():
         return
-
     if text_renderer.is_displaying():
         # テキスト表示中ならスキップ
         print("[ENTER] テキスト表示をスキップ")
@@ -505,78 +351,8 @@ def handle_enter_key(game_state):
         game_state['ks_finished'] = True
 
 
-def _submit_seed_answer(game_state, answer_text):
-    """Persist a turning-point answer, set its branch flag, then echo it."""
-    overlay = game_state.get("seed_answer_overlay")
-    if overlay is None:
-        return
-    turning_point_id = overlay.turning_point_id
-    seed_manager = game_state.get("seed_manager")
-    if seed_manager is None:
-        overlay.close()
-        game_state["seed_answer_overlay"] = None
-        return
-
-    verdict = seed_manager.judge_answer(turning_point_id, answer_text)
-    overlay.last_verdict = verdict
-    result = verdict.get("result", "error")
-    if result == "error":
-        unavailable = verdict.get("error_kind") == "model_unavailable"
-        message = (
-            "判定機能を準備できませんでした。もう一度入力してください。"
-            if unavailable
-            else "判定中に問題が発生しました。もう一度試してください。"
-        )
-        overlay.suspend()
-        game_state["seed_system_message"] = message
-        game_state["text_renderer"].set_dialogue(message, "")
-        import sys
-
-        print(f"[SEED][ERROR] Python: {sys.executable}")
-        print(f"[SEED][ERROR] Detail: {verdict.get('error_detail', 'unknown error')}")
-        print(
-            f"[SEED] 推理判定保留: {turning_point_id} -> {result} "
-            f"({verdict.get('reason_codes', ())})"
-        )
-        return
-
-    from core.services.time_manager import get_time_manager
-
-    time_manager = get_time_manager()
-    game_date = (
-        f"{time_manager.current_year:04d}-"
-        f"{time_manager.current_month:02d}-"
-        f"{time_manager.current_day:02d}"
-    )
-    dialogue_loader = game_state.get("dialogue_loader")
-    if dialogue_loader:
-        dialogue_loader.set_story_flag(f"{turning_point_id}_RESULT", result)
-
-    if result == "borderline":
-        game_state["seed_retry_text"] = answer_text
-    else:
-        seed_manager.record_turning_point_result(
-            turning_point_id, answer_text, verdict, game_date
-        )
-
-    overlay.close()
-    game_state["seed_answer_overlay"] = None
-    text_renderer = game_state["text_renderer"]
-    scroll_manager = getattr(text_renderer, "scroll_manager", None)
-    if scroll_manager is not None:
-        scroll_manager.process_scroll_stop_command()
-    definition = getattr(seed_manager, "turning_points", {}).get(turning_point_id, {})
-    echo = definition.get("answer_echo", {})
-    echo_text = str(echo.get(result, "{answer}")).replace("{answer}", answer_text)
-    text_renderer.set_dialogue(echo_text, echo.get("speaker", "{苗字}"))
-    print(f"[SEED] 推理判定: {turning_point_id} -> {result}")
-
 def advance_to_next_dialogue(game_state):
     """次の対話に進む"""
-    # The answer overlay owns this step until submission. Auto/skip and a
-    # finishing animation must not evaluate the result branches beforehand.
-    if game_state.get("seed_answer_overlay") is not None:
-        return True
     if DEBUG:
         print(f"[ADVANCE] advance_to_next_dialogue呼び出し: current={game_state['current_paragraph']}, total={len(game_state['dialogue_data'])}")
     
@@ -861,16 +637,12 @@ def update_game(game_state):
         is_ir_idle(game_state) and
         not is_input_blocked(game_state) and
         not game_state['backlog_manager'].is_showing_backlog() and
-        not (
-            game_state.get('seed_list_overlay')
-            and game_state['seed_list_overlay'].is_showing
-        ) and
         not game_state['choice_renderer'].is_choice_showing()):
         # 自動的に次の対話に進む
-        if game_state.get('seed_dialogue_session') is not None:
-            success = _advance_seed_dialogue(game_state)
-        else:
-            success = advance_to_next_dialogue(game_state)
+        renderer = game_state['text_renderer']
+        if getattr(renderer, "win95", None) and renderer.advance_text_page():
+            return
+        success = advance_to_next_dialogue(game_state)
         # 自動進行タイマーをリセット
         game_state['text_renderer'].reset_auto_timer()
 

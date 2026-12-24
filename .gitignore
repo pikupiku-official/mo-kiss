@@ -6,3 +6,16 @@ debug/
 # デプロイ認証情報（絶対コミット不可）
 tools/dev/*/api_config.php
 tools/ks-editor/api_config.php
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+outputs/
+.codex/
+data/current_state/
+data/save/
+data/settings.json
+core/data/
+tools/debug/

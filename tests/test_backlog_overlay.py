@@ -33,7 +33,6 @@ class _Renderer:
         self.text_start_y = 798
         self.name_start_x = 95
         self.ruby_h = 0
-        self.hovered_seed_id = "seed"
         self.scroll_manager = _ScrollManager()
         self.skip_calls = 0
         self.resumed_ms = None
@@ -81,7 +80,6 @@ def test_open_completes_current_line_and_anchors_it_at_normal_position():
     layout = manager._layout_entries()
 
     assert renderer.skip_calls == 1
-    assert renderer.hovered_seed_id is None
     assert layout[-1]["entry"]["text"] == "現在の会話"
     assert layout[-1]["y"] == renderer.text_start_y
     assert manager.scroll_offset == 0
@@ -304,8 +302,6 @@ def test_e001_identical_lines_and_six_empty_steps_keep_exact_history():
     renderer = TextRenderer.__new__(TextRenderer)
     renderer.debug = False
     renderer.name_manager = manager.name_manager
-    renderer.seed_manager = None
-    renderer.seed_event_id = None
     renderer.backlog_manager = manager
     renderer.scroll_manager = ScrollManager(debug=False)
     renderer.scroll_manager.set_text_renderer(renderer)

@@ -624,7 +624,7 @@ class StepSceneStateBuilder:
             "zoom": zoom,
             # bg_x is the normalized screen position of the image center,
             # independent of zoom: 0=left edge, .5=center, 1=right edge.
-            "offset_x": VIRTUAL_WIDTH * center_x - VIRTUAL_WIDTH / 2,
+            "offset_x": VIRTUAL_WIDTH * (center_x - 0.5),
             "offset_y": (center_y - 0.5) * limit_y * 2,
         }
 

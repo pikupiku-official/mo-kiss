@@ -17,8 +17,8 @@ from menu.ui_components import TextInput
 
 
 DOOR_FRAME_DURATION_MS = 150
-MENU_LABELS = ("はじめから", "つづきから", "設定", "終了", "家", "マップ")
-MENU_ACTIONS = ("new_game", "load", "settings", "quit_confirm", "home", "map")
+MENU_LABELS = ("はじめから", "つづきから", "設定", "終了")
+MENU_ACTIONS = ("new_game", "load", "settings", "quit_confirm")
 
 
 class MainMenu(SubsystemBase):
@@ -40,10 +40,11 @@ class MainMenu(SubsystemBase):
         self._animation_started_at = None
         self._pending_action = None
         self._name_error = ""
+        self._menu_actions = MENU_ACTIONS
 
         self.menu_choices = DialogueChoiceList(
             screen,
-            MENU_LABELS,
+            MENU_LABELS[:len(self._menu_actions)],
             center_y=screen.get_height() // 2,
             row_spacing=92,
             renderer=self.renderer,
@@ -159,10 +160,6 @@ class MainMenu(SubsystemBase):
             return "show_settings"
         if action == "load":
             return "go_to_load"
-        if action == "home":
-            return "go_to_home"
-        if action == "map":
-            return "go_to_map"
         return None
 
     def _open_name_input(self):
@@ -203,8 +200,8 @@ class MainMenu(SubsystemBase):
         return "new_game"
 
     def _activate_menu_choice(self, index):
-        if 0 <= index < len(MENU_ACTIONS):
-            self._start_animation(MENU_ACTIONS[index])
+        if 0 <= index < len(self._menu_actions):
+            self._start_animation(self._menu_actions[index])
 
     def _activate_name_choice(self, index):
         if index == 0:

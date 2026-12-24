@@ -161,7 +161,7 @@ test('every real KS background switch selects the step carrying that background'
       if (!backgrounds.length) return;
       const mapped = preview.findStepForSourceLine(parsed, step.startLine);
       assert.equal(mapped, index, `${file}: line ${step.startLine + 1} mapped to the wrong scene`);
-      const expected = backgrounds.at(-1).params.storage || backgrounds.at(-1).params.value;
+      const expected = backgrounds.at(-1).params.storage || backgrounds.at(-1).params.value || "";
       assert.equal(preview.buildState(parsed, mapped).background.storage, expected, `${file}: wrong background at scene jump`);
     });
   }

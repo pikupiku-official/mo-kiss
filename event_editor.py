@@ -2,8 +2,8 @@
 KSファイル専用エディタ - PyQt5版(macOS対応)
 
 画面構成:
-- 左側:ファイルリストとテキストエディタ
-- 右側:使用方法とヘルプ情報
+- 左側:KSファイル検索と絞り込み
+- 右側:イベントメタデータ、本編の予定とKS本文
 - ツールバー:保存、編集支援機能
 
 注意: macOSでは技術的制限によりPygameプレビュー機能は利用できません。
@@ -69,6 +69,7 @@ else:
 
 # ログファイルの設定
 log_file = os.path.join(project_root, "debug/event_editor.log")
+os.makedirs(os.path.dirname(log_file), exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s [%(levelname)s] %(message)s',
@@ -98,12 +99,9 @@ from dialogue.choice_renderer import ChoiceRenderer
 from dialogue.fade_manager import draw_fade_overlay
 from dialogue.backlog_manager import BacklogManager
 from dialogue.notification_manager import NotificationManager
-from dialogue.event_datetime import (
-    EVENT_DATETIME_FORMAT,
-    EVENT_DATETIME_HEADER,
-    apply_event_datetime,
-    parse_event_datetime,
-)
+from dialogue.event_datetime import apply_event_datetime
+from core.event_metadata import HEROINES
+from tools.event_editor_metadata import EventForm, EventStore
 from core.config import VIRTUAL_WIDTH, VIRTUAL_HEIGHT, DEBUG, USE_IR, IR_DUMP_JSON, IR_DUMP_DIR
 from core.services.bgm_manager import BGMManager
 from core.services.se_manager import SEManager
@@ -1769,11 +1767,11 @@ class CharaCompositePreviewDialog(QDialog):
             }
             if self._blink != self._prev_blink:
                 result['blink'] = 'true' if self._blink else 'false'
-            if result_name:
-                result['name'] = result_name
-            return result
-        result = dict(self._fields)
-        result['blink'] = 'true' if self._blink else 'false'
+        else:
+            result = dict(self._fields)
+            result['blink'] = 'true' if self._blink else 'false'
+        if self._is_shift and self._applied_template_name:
+            result['template'] = self._applied_template_name
         if result_name:
             result['name'] = result_name
         return result
@@ -2965,7 +2963,11 @@ class StepEditorDialog(Win2000FramelessDialog):
         self.body_input.textChanged.connect(self._sync_standalone_control)
 
         if self.actions_list.count() > 0:
-            self.actions_list.setCurrentRow(0)
+            # Shift consolidation may already have selected row 0 before signals were connected.
+            if self.actions_list.currentRow() == 0:
+                self._on_action_selected(self.actions_list.currentItem(), None)
+            else:
+                self.actions_list.setCurrentRow(0)
         else:
             self._apply_param_template(self.tag_combo.currentText())
         self._refresh_scene_preview()
@@ -5202,6 +5204,7 @@ class StepEditorDialog(Win2000FramelessDialog):
                     "effect" in explicit_param_map
                     and not str(explicit_param_map.get("effect") or "").strip()
                 )
+                self._effect_clear_checkbox.toggled.connect(self._mark_action_editor_dirty)
                 self.custom_editor_layout.addRow("", self._effect_clear_checkbox)
 
         self.custom_editor_widget.show()
@@ -5896,10 +5899,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
 
         # eventsフォルダのパス
         self.events_dir = os.path.join(project_root, "events")
-        self.events_csv_path = os.path.join(self.events_dir, "events.csv")
-        self.events_headers = []
-        self.events_rows = []
-        self.event_fields = {}
+        self.event_store = None
         self.current_event_id = None
         self.current_steps = []
 
@@ -5930,7 +5930,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         self.step_highlight_timer.setSingleShot(True)
         self.step_highlight_timer.timeout.connect(self.update_step_highlights)
 
-        # 自動保存タイマー (60秒)
+        # KS本文とメモの自動保存タイマー
         self.realtime_save_timer = QTimer(self)
         self.realtime_save_timer.setSingleShot(True)
         self.realtime_save_timer.timeout.connect(self._autosave)
@@ -5976,6 +5976,10 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         meta_save_action = QAction("メタデータ保存", self)
         meta_save_action.triggered.connect(self.save_event_metadata)
         toolbar.addAction(meta_save_action)
+
+        reload_metadata = QAction("メタデータ再読込", self)
+        reload_metadata.triggered.connect(self.reload_metadata)
+        toolbar.addAction(reload_metadata)
 
         new_event_action = QAction("新規イベント", self)
         new_event_action.triggered.connect(self.open_new_event_dialog)
@@ -6050,6 +6054,21 @@ class EventEditorGUI(Win2000FramelessMainWindow):
 
         file_group = QGroupBox("KSファイル一覧")
         file_layout = QVBoxLayout()
+        self.file_search = QLineEdit()
+        self.file_search.setPlaceholderText("ID・概要・予定の表示文を検索")
+        self.file_search.setClearButtonEnabled(True)
+        file_layout.addWidget(self.file_search)
+        filters = QHBoxLayout()
+        self.heroine_filter = QComboBox()
+        self.heroine_filter.addItems(["全ヒロイン", *HEROINES, "未設定"])
+        self.schedule_filter = QComboBox()
+        self.schedule_filter.addItems(["すべての予定", "本編登録済み", "未登録"])
+        filters.addWidget(self.heroine_filter)
+        filters.addWidget(self.schedule_filter)
+        file_layout.addLayout(filters)
+        self.file_search.textChanged.connect(self._filter_files)
+        self.heroine_filter.currentIndexChanged.connect(self._filter_files)
+        self.schedule_filter.currentIndexChanged.connect(self._filter_files)
         self.file_listbox = QListWidget()
         self.file_listbox.itemClicked.connect(self.on_file_select)
         self.file_listbox.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -6067,20 +6086,10 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         right_splitter = QSplitter(Qt.Vertical)
         main_splitter.addWidget(right_splitter)
 
-        metadata_group = QGroupBox("イベントメタデータ")
-        metadata_layout = QFormLayout()
-        self.event_fields = {}
-        if self.events_headers:
-            for header in self.events_headers:
-                field = QLineEdit()
-                if header == EVENT_DATETIME_HEADER:
-                    field.setPlaceholderText(EVENT_DATETIME_FORMAT)
-                metadata_layout.addRow(header, field)
-                self.event_fields[header] = field
-        else:
-            metadata_layout.addRow(QLabel("events.csvが見つかりません"))
-        metadata_group.setLayout(metadata_layout)
-        right_splitter.addWidget(metadata_group)
+        self.metadata_form = EventForm()
+        right_splitter.addWidget(self.metadata_form)
+        if self.event_store is None:
+            self.metadata_form.setTitle(f"メタデータを読み込めません。{self.metadata_error}")
 
         editor_group = QGroupBox("KSファイル編集")
         editor_layout = QVBoxLayout()
@@ -6105,7 +6114,11 @@ class EventEditorGUI(Win2000FramelessMainWindow):
             ""
             "基本操作:\n"
             "・左の一覧からKSファイルを選択\n"
-            "・中央の本文を直接編集\n"
+            "・中央の本文を直接編集。本文とstepメモは自動保存されます。\n"
+            "・メタデータは専用ボタンか Ctrl+S で保存します。\n"
+            "・開始日と終了日は両端を含みます。単日なら終了日は空欄で構いません。\n"
+            "・本編で選べる予定は「任意」、自動再生は「共通」にします。\n"
+            "・同時刻の予定は順番の小さいものから再生します。\n"
             "・保存: Ctrl+S / リロード: F5\n"
             "・プレビュー開始／停止でゲーム画面を確認\n"
             "・本文上でF2: 話者、F3: セリフのひな形\n"
@@ -6128,7 +6141,35 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         for ks_file in ks_files:
             self.file_listbox.addItem(ks_file)
 
+        self._filter_files()
+        self._restore_file_list_selection()
         print(f"KSファイルを読み込みました: {len(ks_files)}件")
+
+    def _filter_files(self):
+        query = self.file_search.text().strip().casefold()
+        heroine = self.heroine_filter.currentText()
+        mode = self.schedule_filter.currentIndex()
+        store = self.event_store
+        for i in range(self.file_listbox.count()):
+            item = self.file_listbox.item(i)
+            key = Path(item.text()).stem
+            event = store.catalog.get(key) if store else None
+            entry = store.entry(key) if store else None
+            scheduled = bool(store and (key in store.fixed or entry is not None))
+            names = event.heroines if event else ()
+            details = [item.text(), (entry or {}).get("label", "")]
+            if event:
+                dates = f"{event.start} ～ {event.end}" if event.start else ""
+                details.extend([f"{dates} {event.clock_text}".strip(), "・".join(names), event.summary])
+            description = "\n".join(line for line in details if line)
+            item.setToolTip(description)
+            item.setHidden(
+                query not in description.casefold()
+                or (self.heroine_filter.currentIndex() > 0 and
+                    (bool(names) if heroine == "未設定" else heroine not in names))
+                or (mode == 1 and not scheduled) or (mode == 2 and scheduled)
+            )
+
 
     def show_file_context_menu(self, pos):
         """KSファイル一覧の右クリックメニューを表示"""
@@ -6159,35 +6200,19 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         if reply != QMessageBox.Yes:
             return
 
-        errors = []
-        if os.path.exists(ks_path):
-            try:
-                os.remove(ks_path)
-            except Exception as e:
-                errors.append(f"KSファイル削除: {e}")
-
-        id_key = "イベントID"
-        if id_key not in self.events_headers:
-            id_key = next((h for h in self.events_headers if "ID" in h or "id" in h.lower()), None)
-        if id_key:
-            before_count = len(self.events_rows)
-            self.events_rows = [row for row in self.events_rows if row.get(id_key) != event_id]
-            if len(self.events_rows) != before_count:
-                if not self.save_events_csv():
-                    errors.append("events.csvの保存に失敗しました")
-        else:
-            errors.append("events.csvのイベントID列が見つかりません")
-
-        self.load_file_list()
-
+        try:
+            if not self.event_store:
+                raise ValueError(self.metadata_error)
+            self.event_store.delete(event_id)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "削除できません", str(exc))
+            return
         if self.current_file_path == ks_path:
+            self.realtime_save_timer.stop()
             self._clear_current_event()
-
-        if errors:
-            QMessageBox.warning(self, "警告", "削除中に問題が発生しました:\n" + "\n".join(errors))
-        else:
-            self.status_label.setText(f"削除完了: {ks_filename}")
-            self.status_label.setStyleSheet("color: green;")
+        self.load_file_list()
+        self.status_label.setText(f"削除完了: {ks_filename}")
+        self.status_label.setStyleSheet("color: green;")
 
     def _clear_current_event(self):
         """削除時に現在の表示をクリアする"""
@@ -6202,188 +6227,88 @@ class EventEditorGUI(Win2000FramelessMainWindow):
             self.text_editor.setPlainText("")
             self.text_editor.blockSignals(False)
 
-        for field in self.event_fields.values():
-            field.setText("")
-
+        self.step_memos = {}
+        self.memos_modified = False
+        self.metadata_form.load(self.event_store)
         self.update_step_highlights()
 
     def load_events_metadata(self):
-        """events.csvを読み込み、メタデータを保持する"""
-        self.events_headers = []
-        self.events_rows = []
+        try:
+            self.event_store = EventStore(self.events_dir)
+        except (ValueError, OSError, csv.Error) as exc:
+            self.metadata_error = str(exc)
+            logger.error("メタデータ読み込み失敗: %s", exc)
 
-        if not os.path.exists(self.events_csv_path):
+    def reload_metadata(self):
+        if self.metadata_form.dirty and QMessageBox.question(
+            self, "再読み込み", "未保存のメタデータを破棄して再読み込みしますか？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+        ) != QMessageBox.Yes:
             return
-
         try:
-            with open(self.events_csv_path, 'r', encoding='utf-8-sig', newline='') as f:
-                reader = csv.DictReader(f)
-                self.events_headers = reader.fieldnames or []
-                self.events_rows = list(reader)
-        except Exception as e:
-            print(f"events.csv読み込みエラー: {e}")
-
-    def save_events_csv(self):
-        """events.csvへ保存する"""
-        if not self.events_headers:
-            return False
-
-        try:
-            with open(self.events_csv_path, 'w', encoding='utf-8', newline='') as f:
-                writer = csv.DictWriter(f, fieldnames=self.events_headers)
-                writer.writeheader()
-                for row in self.events_rows:
-                    writer.writerow(row)
-            return True
-        except Exception as e:
-            print(f"events.csv保存エラー: {e}")
-            return False
+            store = EventStore(self.events_dir)
+        except (ValueError, OSError, csv.Error) as exc:
+            QMessageBox.warning(self, "読み込み失敗", str(exc))
+            return
+        self.event_store = store
+        self.metadata_form.setTitle("イベントメタデータ")
+        self.metadata_form.load(store, self.current_event_id or "")
+        self.load_file_list()
 
     def load_event_metadata(self, event_id):
-        """指定イベントのメタデータをフォームに反映"""
         self.current_event_id = event_id
-
-        for field in self.event_fields.values():
-            field.setText("")
-
-        if not self.events_headers:
-            return
-
-        event_id_field = self.event_fields.get("イベントID")
-        if event_id_field is not None:
-            event_id_field.setText(event_id)
-
-        row = next((r for r in self.events_rows if r.get("イベントID") == event_id), None)
-        if not row:
-            return
-
-        for header in self.events_headers:
-            field = self.event_fields.get(header)
-            if field is not None:
-                field.setText(row.get(header) or "")
+        if self.event_store:
+            self.metadata_form.load(self.event_store, event_id)
 
     def save_event_metadata(self):
-        """フォームの内容をevents.csvに保存"""
-        if not self.event_fields or not self.events_headers:
-            QMessageBox.warning(self, "警告", "events.csvが読み込めませんでした")
-            return
-
-        event_id_field = self.event_fields.get("イベントID")
-        event_id = event_id_field.text().strip() if event_id_field else ""
-        if not event_id:
-            QMessageBox.warning(self, "警告", "イベントIDが空です")
-            return
-
-        event_datetime_field = self.event_fields.get(EVENT_DATETIME_HEADER)
-        if event_datetime_field is not None:
-            try:
-                parse_event_datetime(event_datetime_field.text())
-            except ValueError as exc:
-                QMessageBox.warning(
-                    self,
-                    "イベント日時の入力エラー",
-                    f"{exc}\n例: 1999-06-01 夜",
-                )
-                event_datetime_field.setFocus()
-                return
-
-        row = next((r for r in self.events_rows if r.get("イベントID") == event_id), None)
-        if not row:
-            row = {header: "" for header in self.events_headers}
-            self.events_rows.append(row)
-
-        for header in self.events_headers:
-            field = self.event_fields.get(header)
-            if field is not None:
-                row[header] = field.text()
-
-        if self.save_events_csv():
-            self.current_event_id = event_id
-            self.status_label.setText("メタデータ保存完了")
-            self.status_label.setStyleSheet("color: green;")
-        else:
-            QMessageBox.critical(self, "エラー", "events.csvの保存に失敗しました")
+        if not self.current_event_id or not self.event_store:
+            QMessageBox.warning(self, "保存できません", "KSを選択し、メタデータの読み込みをご確認ください")
+            return False
+        try:
+            self.metadata_form.save(self.event_store)
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "メタデータを保存できません", str(exc))
+            return False
+        self._filter_files()
+        self.status_label.setText("メタデータ保存完了")
+        self.status_label.setStyleSheet("color: green;")
+        return True
 
     def open_new_event_dialog(self):
-        """新規イベントの作成"""
-        if not self.events_headers:
-            QMessageBox.warning(self, "警告", "events.csvが読み込めませんでした")
+        if not self.event_store:
+            QMessageBox.warning(self, "作成できません", self.metadata_error)
             return
-
         dialog = QDialog(self)
         dialog.setWindowTitle("新規イベント追加")
-        layout = QFormLayout(dialog)
-
-        fields = {}
-        for header in self.events_headers:
-            field = QLineEdit()
-            if header == EVENT_DATETIME_HEADER:
-                field.setPlaceholderText(EVENT_DATETIME_FORMAT)
-            layout.addRow(header, field)
-            fields[header] = field
-
+        layout = QVBoxLayout(dialog)
+        form = EventForm(create=True)
+        form.load(self.event_store)
+        layout.addWidget(form)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addRow(buttons)
 
+        def create_event():
+            try:
+                form.save(self.event_store)
+            except (ValueError, OSError) as exc:
+                QMessageBox.warning(dialog, "作成できません", str(exc))
+                return
+            dialog.accept()
+
+        buttons.accepted.connect(create_event)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
         if dialog.exec_() != QDialog.Accepted:
             return
-
-        event_id = fields.get("イベントID").text().strip() if fields.get("イベントID") else ""
-        if not event_id:
-            QMessageBox.warning(self, "警告", "イベントIDが空です")
-            return
-
-        event_datetime_field = fields.get(EVENT_DATETIME_HEADER)
-        if event_datetime_field is not None:
-            try:
-                parse_event_datetime(event_datetime_field.text())
-            except ValueError as exc:
-                QMessageBox.warning(
-                    self,
-                    "イベント日時の入力エラー",
-                    f"{exc}\n例: 1999-06-01 夜",
-                )
-                return
-
-        if not os.path.exists(self.events_dir):
-            os.makedirs(self.events_dir, exist_ok=True)
-
-        ks_filename = f"{event_id}.ks"
-        ks_path = os.path.join(self.events_dir, ks_filename)
-        if os.path.exists(ks_path):
-            QMessageBox.warning(self, "警告", f"既に存在するKSファイルです: {ks_filename}")
-            return
-
-        try:
-            with open(ks_path, 'w', encoding='utf-8') as f:
-                f.write("//speaker//\n")
-                f.write("「セリフ」\n")
-        except Exception as e:
-            QMessageBox.critical(self, "エラー", f"KSファイル作成に失敗しました:\n{e}")
-            return
-
-        row = {header: fields[header].text() for header in self.events_headers}
-        if "イベントID" in row:
-            row["イベントID"] = event_id
-        self.events_rows.append(row)
-
-        if not self.save_events_csv():
-            QMessageBox.critical(self, "エラー", "events.csvの保存に失敗しました")
-            return
-
+        self.file_search.clear()
+        self.heroine_filter.setCurrentIndex(0)
+        self.schedule_filter.setCurrentIndex(0)
         self.load_file_list()
-        for i in range(self.file_listbox.count()):
-            item = self.file_listbox.item(i)
-            if item.text() == ks_filename:
-                self.file_listbox.setCurrentRow(i)
-                self.on_file_select(item)
-                break
+        item = self.file_listbox.findItems(f"{form.key.text()}.ks", Qt.MatchExactly)[0]
+        self.file_listbox.setCurrentItem(item)
+        self.on_file_select(item)
 
     def _has_unsaved_changes(self):
-        """未保存の変更があるか判定"""
-        return self.text_editor.document().isModified() or self.memos_modified
+        return self.text_editor.document().isModified() or self.memos_modified or self.metadata_form.dirty
 
     def format_current_ks(self):
         """現在のKS本文を共通フォーマッタで整形する。"""
@@ -6450,7 +6375,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         """自動保存（変更検知から1秒後）"""
         if not self.current_file_path:
             return
-        if not self._has_unsaved_changes():
+        if not (self.text_editor.document().isModified() or self.memos_modified):
             return
         try:
             display_text = self.text_editor.toPlainText()
@@ -6482,7 +6407,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
             reply = QMessageBox.question(
                 self,
                 "未保存の変更",
-                f"{self.current_file} に未保存の変更があります。\n保存しますか？",
+                f"{self.current_file} の本文またはメタデータに未保存の変更があります。\n保存しますか？",
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
             )
             if reply == QMessageBox.Save:
@@ -6973,6 +6898,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         other_lines = []
         speaker_indent = None
         dialogue_indent = None
+        presentation_tags = []
         for line in region:
             stripped = line.strip()
             if not stripped:
@@ -6985,6 +6911,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
                     speaker_indent = line[: len(line) - len(line.lstrip())]
                 continue
             if is_dialogue_line(stripped):
+                presentation_tags = re.findall(r"\[(?:monologue|dialogue)\]", stripped.rsplit("」", 1)[-1])
                 if dialogue_indent is None:
                     dialogue_indent = line[: len(line) - len(line.lstrip())]
                 continue
@@ -7017,6 +6944,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         if body:
             indent = dialogue_indent if dialogue_indent is not None else (speaker_indent or "")
             line_text = f"{indent}「{body}」"
+            line_text += "".join(presentation_tags)
             if force_female:
                 line_text += "[female]"
             if scroll_stop:
@@ -7460,6 +7388,11 @@ class EventEditorGUI(Win2000FramelessMainWindow):
             QMessageBox.warning(self, "警告", "保存するファイルが選択されていません")
             return False
 
+        if self.metadata_form.dirty and not self.save_event_metadata():
+            return False
+        if not (self.text_editor.document().isModified() or self.memos_modified):
+            return True
+
         try:
             display_text = self.text_editor.toPlainText()
             # ;@memo:行を注入してから保存
@@ -7469,8 +7402,6 @@ class EventEditorGUI(Win2000FramelessMainWindow):
                 f.write(content)
 
             self.build_paragraph_line_map()
-            if self.event_fields:
-                self.save_event_metadata()
 
             self.text_editor.document().setModified(False)
             self.memos_modified = False
@@ -7783,6 +7714,15 @@ class EventEditorGUI(Win2000FramelessMainWindow):
 
     def closeEvent(self, event):
         """ウィンドウが閉じられる時の処理と子プロセスのクリーンアップ"""
+        if self.current_file_path and self._has_unsaved_changes():
+            self.realtime_save_timer.stop()
+            reply = QMessageBox.question(
+                self, "未保存の変更", f"{self.current_file} の本文・メタデータを保存しますか？",
+                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            )
+            if reply == QMessageBox.Cancel or (reply == QMessageBox.Save and not self.save_file()):
+                event.ignore()
+                return
         logger.info("アプリケーション終了処理開始")
         self._closing = True
         self.preview_process_timer.stop()
@@ -7821,7 +7761,7 @@ def main():
     logger.info("=" * 60)
 
     try:
-        app = QApplication(sys.argv)
+        app = QApplication.instance() or QApplication(sys.argv)
         apply_windows_2000_style(app)
         editor = EventEditorGUI()
         editor.show()

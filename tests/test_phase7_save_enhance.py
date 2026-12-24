@@ -2,7 +2,6 @@
 フェーズ7 テスト: セーブシステム強化
 
 テスト対象:
-- switch_to_map() / switch_to_home() でオートセーブが走る
 - save_game() がサムネイルを保存する
 - state_files に dialogue_state.json が含まれる
 - template_mapping に dialogue_state_template.json が含まれる
@@ -42,42 +41,6 @@ DS_SRC      = open(os.path.join(PROJECT_ROOT, 'dialogue', 'dialogue_subsystem.py
 # ─────────────────────────────────────────────
 # Task 2a: オートセーブ
 # ─────────────────────────────────────────────
-
-class TestAutoSave:
-    def _get_method_src(self, src: str, method_name: str) -> str:
-        lines = src.splitlines()
-        result = []
-        in_method = False
-        base_indent = None
-        for line in lines:
-            stripped = line.lstrip()
-            if stripped.startswith(f'def {method_name}('):
-                in_method = True
-                base_indent = len(line) - len(stripped)
-                result.append(line)
-                continue
-            if in_method:
-                if line.strip() == '':
-                    result.append(line)
-                    continue
-                current_indent = len(line) - len(line.lstrip())
-                if current_indent <= base_indent and line.strip():
-                    break
-                result.append(line)
-        return '\n'.join(result)
-
-    def test_switch_to_map_has_autosave(self):
-        """switch_to_map() に save_game('saveslot_auto') が含まれる"""
-        src = self._get_method_src(MAIN_SRC, 'switch_to_map')
-        assert 'saveslot_auto' in src, \
-            "switch_to_map に saveslot_auto のオートセーブがありません"
-
-    def test_switch_to_home_has_autosave(self):
-        """switch_to_home() に save_game('saveslot_auto') が含まれる"""
-        src = self._get_method_src(MAIN_SRC, 'switch_to_home')
-        assert 'saveslot_auto' in src, \
-            "switch_to_home に saveslot_auto のオートセーブがありません"
-
 
 # ─────────────────────────────────────────────
 # Task 2b: サムネイル

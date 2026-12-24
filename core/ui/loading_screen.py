@@ -152,7 +152,7 @@ _loading_screen = None
 def get_loading_screen(screen=None):
     """LoadingScreenのグローバルインスタンスを取得"""
     global _loading_screen
-    if _loading_screen is None and screen is not None:
+    if screen is not None and (_loading_screen is None or _loading_screen.screen is not screen):
         _loading_screen = LoadingScreen(screen)
     elif _loading_screen is not None and screen is not None:
         _loading_screen.screen = screen

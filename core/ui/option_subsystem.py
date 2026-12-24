@@ -7,14 +7,12 @@ from enum import Enum
 import pygame
 
 from core.ui.option_overlay import (
-    MockOptionOverlay,
     OptionImageOverlay,
     OptionOverlay,
     SettingsFaderOverlay,
 )
 
 
-MOCK_AWAIT_FRAMES = ("UI_await01.png", "UI_await02.png", "UI_await03.png")
 _DIRECTION_AMOUNTS = {
     pygame.K_RIGHT: 1,
     pygame.K_DOWN: 2,
@@ -29,7 +27,6 @@ class OptionAction(str, Enum):
     RESUME = "resume"
     SAVE = "save"
     LOAD = "load"
-    RETURN_TO_MORNING = "return_to_morning"
     GO_TO_MENU = "go_to_menu"
     QUIT = "quit"
 
@@ -55,10 +52,10 @@ class OptionSubsystem:
         return cls(screen, OptionOverlay(screen, parent_mode))
 
     @classmethod
-    def image_option(cls, screen, fullscreen_callback=None):
+    def image_option(cls, screen, fullscreen_callback=None, *, disabled_actions=()):
         return cls(
             screen,
-            OptionImageOverlay(screen),
+            OptionImageOverlay(screen, disabled_actions=disabled_actions),
             fullscreen_callback=fullscreen_callback,
         )
 
@@ -73,10 +70,6 @@ class OptionSubsystem:
             fullscreen_callback=fullscreen_callback,
         )
 
-    @classmethod
-    def await_sequence(cls, screen):
-        return cls(screen, MockOptionOverlay(screen, MOCK_AWAIT_FRAMES))
-
     def handle_events(self, events) -> OptionAction | None:
         """Interpret modal input; overlays only expose visual hit/state helpers."""
         for event in events:
@@ -89,74 +82,28 @@ class OptionSubsystem:
             return self._handle_image_option(events)
         if isinstance(self.overlay, SettingsFaderOverlay):
             return self._handle_settings_fader(events)
-        if isinstance(self.overlay, MockOptionOverlay):
-            if self.overlay.is_close_animation_finished():
-                return OptionAction.RESUME
         return None
 
     def render_overlay(self):
         self.overlay.render_overlay()
 
-    def poll_mock_shortcuts(self, events) -> bool:
-        """Consume F6/F7 and switch the corresponding visual frontend."""
-        if (
-            isinstance(self.overlay, OptionImageOverlay)
-            and self.overlay.is_move_animating
-            and not self.overlay.finish_move_animation_if_elapsed()
-        ):
-            had_shortcut = any(
-                event.type == pygame.KEYDOWN
-                and event.key in (pygame.K_F6, pygame.K_F7)
-                for event in events
-            )
-            events[:] = [
-                event
-                for event in events
-                if not (
-                    event.type == pygame.KEYDOWN
-                    and event.key in (pygame.K_F6, pygame.K_F7)
-                )
-            ]
-            return had_shortcut
-
-        shortcut_key = None
-        remaining_events = []
-        for event in events:
-            if event.type == pygame.KEYDOWN and event.key in (pygame.K_F6, pygame.K_F7):
-                shortcut_key = event.key
-                continue
-            remaining_events.append(event)
-        events[:] = remaining_events
-
-        if shortcut_key is None:
+    def poll_option_shortcut(self, events) -> bool:
+        """Consume F6 during movement and close the active overlay otherwise."""
+        remaining = [
+            event for event in events
+            if not (event.type == pygame.KEYDOWN and event.key == pygame.K_F6)
+        ]
+        if len(remaining) == len(events):
             return False
-
+        events[:] = remaining
         if isinstance(self.overlay, OptionImageOverlay):
-            if shortcut_key == pygame.K_F6:
-                self._clear_held_direction()
-                self.overlay.start_close()
-            else:
-                self._clear_held_direction()
-                self.overlay = MockOptionOverlay(self.screen, MOCK_AWAIT_FRAMES)
-            return True
-
-        if isinstance(self.overlay, SettingsFaderOverlay):
+            if self.overlay.is_move_animating and not self.overlay.finish_move_animation_if_elapsed():
+                return True
+            self._clear_held_direction()
             self.overlay.start_close()
-            return True
-
-        if isinstance(self.overlay, MockOptionOverlay):
-            if shortcut_key == pygame.K_F7 and self.overlay.is_same_sequence(
-                MOCK_AWAIT_FRAMES
-            ):
-                self.overlay.start_close()
-            elif shortcut_key == pygame.K_F6:
-                self._clear_held_direction()
-                self.overlay = OptionImageOverlay(self.screen)
-            else:
-                self.overlay = MockOptionOverlay(self.screen, MOCK_AWAIT_FRAMES)
-            return True
-
-        return False
+        elif isinstance(self.overlay, SettingsFaderOverlay):
+            self.overlay.start_close()
+        return True
 
     def _handle_standard_option(self, events):
         for event in events:
@@ -293,8 +240,14 @@ class OptionSubsystem:
 
     def _sync_held_direction_with_keyboard(self):
         """Use current physical state as the authority when the window is focused."""
-        if self._held_direction_key is None or not pygame.key.get_focused():
+        if self._held_direction_key is None:
             return
-        pressed = pygame.key.get_pressed()
+        try:
+            if not pygame.key.get_focused():
+                return
+            pressed = pygame.key.get_pressed()
+        except pygame.error:
+            # A surface-only frontend can still drive the option with events.
+            return
         if not pressed[self._held_direction_key]:
             self._clear_held_direction()

@@ -1,12 +1,14 @@
 import re
 import os
 import asyncio
-from core.path_utils import get_current_state_dir, get_story_flags_path
+from core.path_utils import get_current_state_dir, get_story_flags_path, get_project_root
+from core.event_metadata import read_catalog
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from core.services.bgm_manager import BGMManager
 from core.config import *
 from tools.event_editor_part_templates import CharaPartTemplateStore
-from .ir_model import STANDALONE_STEP_MARKER, make_action, make_step, make_text
+from .ir_model import MONOLOGUE_SPEAKERS, STANDALONE_STEP_MARKER, make_action, make_step, make_text
 
 # aiofilesの条件付きインポート
 try:
@@ -17,8 +19,18 @@ except ImportError:
     if os.environ.get('DIALOGUE_DEBUG'):
         print("aiofiles not available - using ThreadPoolExecutor fallback")
 
+def _presentation(line, speaker, opening_narration=False):
+    """Line overrides do not change the speaker or inherit into the next line."""
+    suffix = line.rsplit("」", 1)[-1]
+    if "[dialogue]" in suffix:
+        return {"monologue": False}
+    if "[monologue]" in suffix or opening_narration or speaker in MONOLOGUE_SPEAKERS:
+        return {"monologue": True}
+    return {}
+
+
 class DialogueLoader:
-    def __init__(self, debug=False, chara_template_path=None):
+    def __init__(self, debug=False, chara_template_path=None, *, story_flags_path=None):
         self.debug = debug
         self.bgm_manager = BGMManager(debug)
         if chara_template_path is None:
@@ -34,6 +46,7 @@ class DialogueLoader:
         self.disable_scroll_continue = False  # スクロール機能を有効化
         
         # ストーリーフラグ管理システム
+        self.story_flags_path = story_flags_path or get_story_flags_path()
         self.story_flags = {}
         self.load_story_flags()
         
@@ -41,9 +54,6 @@ class DialogueLoader:
         self.choice_history = {}  # {ks_file: [choice_indices]}
         self.current_ks_file = None
         self.choice_counter = 0
-        # [seed_dialogue] ブロックは通常の段落列から分離し、
-        # 同じKS内のクリック脚注会話として保持する。
-        self.seed_annotations = {}
         
         # name_managerとの連携を設定
         from .name_manager import get_name_manager
@@ -107,10 +117,12 @@ class DialogueLoader:
         
         return total_lines
 
-    def load_dialogue_from_ks(self, filename):
+    def load_dialogue_from_ks(self, filename, *, strict=False):
         try:
             # ファイルの存在確認
             if not os.path.exists(filename):
+                if strict:
+                    raise FileNotFoundError(filename)
                 if self.debug:
                     print(f"エラー: ファイル '{filename}' が見つかりません。カレントディレクトリ: {os.getcwd()}")
                 return self.get_default_dialogue()
@@ -126,7 +138,6 @@ class DialogueLoader:
             with open(filename, 'r', encoding='utf-8') as f:
                 content = f.read()
 
-            content = self._extract_seed_dialogues(content)
 
             # 対話データを解析
             dialogue_data = self._parse_ks_content(content)
@@ -138,6 +149,8 @@ class DialogueLoader:
             return dialogue_data
         
         except Exception as e:
+            if strict:
+                raise
             if self.debug:
                 print(f"エラー: '{filename}' の読み込みに失敗しました: {e}")
             else:
@@ -233,36 +246,6 @@ class DialogueLoader:
             }
         ]
         
-    def _extract_seed_dialogues(self, content):
-        """Extract optional seed conversations embedded in a KS file."""
-        annotations = {}
-        pattern = re.compile(
-            r'\[seed_dialogue\s+id="([^"]+)"\](.*?)\[/seed_dialogue\]',
-            re.DOTALL | re.IGNORECASE,
-        )
-
-        def remove_block(match):
-            seed_id = match.group(1).strip()
-            speaker = None
-            lines = []
-            for raw_line in match.group(2).splitlines():
-                line = raw_line.strip()
-                speaker_match = re.fullmatch(r'//([^/]+)//', line)
-                if speaker_match:
-                    speaker = speaker_match.group(1).strip()
-                    continue
-                for dialogue_text in re.findall(r'「([^」]+)」', line):
-                    text = dialogue_text.strip()
-                    if text:
-                        lines.append({"speaker": speaker or "", "text": text})
-            if seed_id and lines:
-                annotations[seed_id] = lines
-            return ""
-
-        stripped = pattern.sub(remove_block, content)
-        self.seed_annotations = annotations
-        return stripped
-
     def parse_ks_script(self, lines):
         """Parse script lines through the same path used for loaded KS files."""
         content = lines if isinstance(lines, str) else "\n".join(lines or [])
@@ -273,6 +256,7 @@ class DialogueLoader:
         current_bg = None  # 初期背景はなし
         current_char = None
         current_speaker = None
+        opening_narration = False
         # キャラクターごとの顔パーツおよび胴体IDを保存する辞書
         character_face_parts = {}
         character_torso = {}
@@ -292,9 +276,18 @@ class DialogueLoader:
                     dialogue_data.append({'type': 'standalone_step'})
                     continue
 
+                # E000 begins with an explicitly anonymous reading section.
+                # The same //// between speakers can just mean a pause.
+                if line == "////":
+                    opening_narration = current_speaker is None and not any(
+                        entry.get("type") == "dialogue" for entry in dialogue_data
+                    )
+                    continue
+
                 # 話者の記述を検出 //キャラクター名//
                 speaker_match = re.match(r'//([^/]+)//', line)
                 if speaker_match:
+                    opening_narration = False
                     current_speaker = speaker_match.group(1)
                     if self.debug:
                         print(f"話者設定: {current_speaker}")
@@ -1052,6 +1045,7 @@ class DialogueLoader:
                                     'bgm_loop': current_bgm_loop,
                                     'scroll_continue': scroll_continue,
                                     'force_female': force_female,
+                                    **_presentation(line, current_speaker, opening_narration),
                                     'line_count': line_count
                                 })
 
@@ -1105,27 +1099,6 @@ class DialogueLoader:
                     })
 
                 # ターニングポイントの自由記述入力
-                elif "[seed_answer" in line:
-                    try:
-                        turning_point_match = re.search(
-                            r'turning_point="([^"]+)"', line
-                        )
-                        if turning_point_match:
-                            entry = {
-                                'type': 'seed_answer',
-                                'turning_point_id': turning_point_match.group(1),
-                            }
-                            prompt_match = re.search(r'prompt="([^"]+)"', line)
-                            if prompt_match:
-                                entry['prompt'] = prompt_match.group(1)
-                            dialogue_data.append(entry)
-                    except Exception as e:
-                        if self.debug:
-                            print(f"seed_answer解析エラー（行 {line_num}）: {e} - {line}")
-
-                elif "[seed_retry]" in line:
-                    dialogue_data.append({'type': 'seed_retry'})
-
                 # [event_control]????? - ???????/???
                 elif "[event_control" in line:
                     try:
@@ -1289,6 +1262,7 @@ class DialogueLoader:
                     body=entry.get("text", ""),
                     scroll=bool(entry.get("scroll_continue", False)),
                     force_female=bool(entry.get("force_female", False)),
+                    monologue=entry.get("monologue"),
                 )
                 steps.append(make_step(step_id=step_id, text=text))
                 continue
@@ -1324,7 +1298,7 @@ class DialogueLoader:
     def load_story_flags(self):
         """ストーリーフラグを読み込み"""
         import json
-        flags_file = get_story_flags_path()
+        flags_file = self.story_flags_path
         
         try:
             if os.path.exists(flags_file):
@@ -1344,7 +1318,7 @@ class DialogueLoader:
     def save_story_flags(self):
         """ストーリーフラグを保存"""
         import json
-        flags_file = get_story_flags_path()
+        flags_file = self.story_flags_path
         
         try:
             # eventsディレクトリが存在しない場合は作成
@@ -1361,7 +1335,7 @@ class DialogueLoader:
     async def save_story_flags_async(self):
         """ストーリーフラグを非同期で保存"""
         import json
-        flags_file = get_story_flags_path()
+        flags_file = self.story_flags_path
         
         try:
             # eventsディレクトリが存在しない場合は作成
@@ -1502,7 +1476,7 @@ class DialogueLoader:
         try:
             import csv
             # 静的DBは読み込み専用、動的データはcompleted_events.csvに書き込み
-            events_csv_path = os.path.join("events", "events.csv")
+            events_csv_path = Path(get_project_root()) / "events" / "events.csv"
             completed_csv_path = os.path.join(get_current_state_dir(), "completed_events.csv")
             
             if not os.path.exists(completed_csv_path):
@@ -1516,17 +1490,8 @@ class DialogueLoader:
                 rows = list(reader)
             
             # 静的DBから解禁対象イベントの詳細情報を取得
-            event_details = {}
-            if os.path.exists(events_csv_path):
-                with open(events_csv_path, 'r', encoding='utf-8') as f:
-                    reader = csv.DictReader(f)
-                    for row in reader:
-                        if row.get('イベントID') in event_list:
-                            event_details[row['イベントID']] = {
-                                'heroine': row.get('対象のヒロイン', 'unknown'),
-                                'title': row.get('イベントのタイトル', '')
-                            }
-            
+            event_details = read_catalog(events_csv_path) if events_csv_path.exists() else {}
+
             # 指定されたイベントを解禁（E***番号順に並び替え）
             unlocked_count = 0
             unlocked_events = []
@@ -1541,15 +1506,10 @@ class DialogueLoader:
                         if row.get('有効フラグ') != 'TRUE':
                             row['有効フラグ'] = 'TRUE'
                             unlocked_count += 1
-                            details = event_details.get(event_id, {})
-                            heroine_name = details.get('heroine', 'unknown')
-                            event_title = details.get('title', '')
-                            unlocked_events.append({
-                                'id': event_id,
-                                'heroine': heroine_name,
-                                'title': event_title
-                            })
-                            print(f"🔓 イベント解禁: {event_id} - {heroine_name}: {event_title}")
+                            details = event_details.get(event_id)
+                            names = "・".join(details.heroines) if details else ""
+                            unlocked_events.append(names)
+                            print(f"🔓 イベント解禁: {event_id} - {names}")
                         break
             
             # completed_events.csvに書き込み（静的DBのevents.csvは保護）
@@ -1562,8 +1522,9 @@ class DialogueLoader:
             # 通知システムに順番に通知を送信（E***番号順）
             if self.notification_system and unlocked_events:
                 print(f"[NOTIFICATION] {len(unlocked_events)}個のイベント解禁通知を送信")
-                for event in unlocked_events:
-                    notification_msg = f"{event['heroine']}のイベントが解禁されました"
+                for names in unlocked_events:
+                    prefix = f"{names}の" if names and names != "その他" else ""
+                    notification_msg = f"{prefix}イベントが解禁されました"
                     self.notification_system.add_notification(notification_msg)
                     print(f"[NOTIFICATION] 通知送信: {notification_msg}")
             elif unlocked_events:
@@ -1576,21 +1537,14 @@ class DialogueLoader:
     
     def _get_heroine_name_from_event(self, event_id):
         """イベントIDからヒロイン名を取得"""
-        # events.csvからヒロイン名を取得
         try:
-            import csv
-            csv_path = os.path.join("events", "events.csv")
-            
-            with open(csv_path, 'r', encoding='utf-8') as f:
-                reader = csv.DictReader(f)
-                for row in reader:
-                    if row.get('イベントID') == event_id:
-                        return row.get('対象のヒロイン', '不明')
-        except:
-            pass
-        
+            event = read_catalog(Path(get_project_root()) / "events" / "events.csv").get(event_id)
+            if event and event.heroines:
+                return "・".join(event.heroines)
+        except (OSError, ValueError) as exc:
+            print(f"イベント情報読み込みエラー: {exc}")
         return "不明"
-    
+
     def update_completed_events_flags(self, unlock_events=[], lock_events=[]):
         """completed_events.csvの有効フラグを動的に更新（events.csvは読み込み専用）"""
         import csv

@@ -19,6 +19,7 @@ import os
 import pygame
 
 from core.runtime.subsystem_base import SubsystemBase
+from core.path_utils import get_project_root
 from dialogue.model import initialize_game as _init_game
 from dialogue.model import advance_dialogue
 
@@ -27,7 +28,7 @@ class DialogueSubsystem(SubsystemBase):
     """dialogue システムの SubsystemBase ラッパー"""
 
     def __init__(self, screen: pygame.Surface, virtual_screen: pygame.Surface,
-                 event_file: str | None = None):
+                 event_file: str | None = None, *, story_flags_path=None):
         """
         Args:
             screen:         実画面（フルスクリーン）
@@ -37,6 +38,7 @@ class DialogueSubsystem(SubsystemBase):
         super().__init__(screen)
         self.virtual_screen = virtual_screen
         self.event_file = event_file
+        self.story_flags_path = story_flags_path
         self._pending_resume_bgm = None
 
         # 座標系の退避先（on_enter() で設定、None = 未設定）
@@ -62,43 +64,23 @@ class DialogueSubsystem(SubsystemBase):
         _cfg.OFFSET_X, _cfg.OFFSET_Y, _cfg.SCALE = 0, 0, 1.0
         try:
             # Initialize from the requested event so a small specialized
-            # dialogue (such as HOME_DIARY) does not preload all of E001 first.
-            self.game_state = _init_game(event_file or "events/E001.ks")
+            # dialogue does not preload all of E001 first.
+            if story_flags_path is None:
+                self.game_state = _init_game(event_file or "events/E001.ks")
+            else:
+                self.game_state = _init_game(
+                    os.path.join(get_project_root(), event_file),
+                    story_flags_path=story_flags_path, require_script=True,
+                )
         finally:
             # 例外発生時も必ず config を復元（⑦修正）
             _cfg.OFFSET_X, _cfg.OFFSET_Y, _cfg.SCALE = _pre_x, _pre_y, _pre_scale
 
-        from core.services.seed_manager import get_seed_manager
-        self.seed_manager = get_seed_manager()
-        self.seed_manager.begin_event(self.current_event_id)
-        self.game_state["seed_manager"] = self.seed_manager
         self.game_state["current_event_id"] = self.current_event_id
         text_renderer = self.game_state.get("text_renderer")
         if text_renderer is not None:
-            dialogue_loader = self.game_state.get("dialogue_loader")
-            text_renderer.configure_seed_context(
-                self.seed_manager,
-                self.current_event_id,
-                getattr(dialogue_loader, "seed_annotations", {}),
-            )
-            from dialogue.seed_list_overlay import SeedListOverlay
-
-            self.game_state["seed_list_overlay"] = SeedListOverlay(
-                self.game_state["screen"],
-                self.seed_manager,
-                text_renderer,
-            )
-        requires_semantic_model = any(
-            isinstance(item, dict)
-            and item.get("type") == "seed_answer"
-            and self.seed_manager.requires_semantic_judge(
-                item.get("turning_point_id", "")
-            )
-            for item in self.game_state.get("dialogue_data", [])
-        )
-        if requires_semantic_model:
-            self.seed_manager.preload_answer_model()
-
+            if story_flags_path is not None and _cfg.DIALOGUE_STYLE == "win95":
+                text_renderer.enable_win95()
         from dialogue.event_datetime import apply_event_datetime
         if text_renderer is not None:
             apply_event_datetime(
@@ -111,7 +93,7 @@ class DialogueSubsystem(SubsystemBase):
         self._swap_to_virtual_screen()
 
         # イベントファイルを読み込む
-        if event_file:
+        if event_file and story_flags_path is None:
             self._load_event_file(event_file)
 
     # ─────────────────────────────────────────────
@@ -171,9 +153,6 @@ class DialogueSubsystem(SubsystemBase):
         """サブシステム終了時: BGM/SE 停止 + 座標系を復元"""
         # BGM / SE 停止
         try:
-            seed_input = self.game_state.get("seed_answer_overlay")
-            if seed_input is not None:
-                seed_input.close()
             if self.game_state.get('bgm_manager'):
                 self.game_state['bgm_manager'].stop_bgm()
             if self.game_state.get('se_manager'):
@@ -226,6 +205,9 @@ class DialogueSubsystem(SubsystemBase):
             if pygame.time.get_ticks() < self._ending_bgm_deadline:
                 return None
             self._ending_bgm_deadline = None
+            return "dialogue_ended"
+
+        if self.game_state.get("ks_finished") and getattr(self, "story_flags_path", None) is not None:
             return "dialogue_ended"
 
         from dialogue.controller2 import handle_events as _ctrl_events
@@ -325,6 +307,7 @@ class DialogueSubsystem(SubsystemBase):
 
         renderer = gs.get("text_renderer")
         scroll = getattr(renderer, "scroll_manager", None)
+        win95 = getattr(renderer, "win95", None)
         choices = gs.get("choice_renderer")
         backlog = gs.get("backlog_manager")
         bgm = gs.get("bgm_manager")
@@ -332,11 +315,8 @@ class DialogueSubsystem(SubsystemBase):
         return {
             "version": 1,
             "event_file": self.event_file,
+            "finished": bool(gs.get("ks_finished")),
             "event_id": self.current_event_id,
-            "pending_seeds": (
-                self.seed_manager.export_pending_event(self.current_event_id)
-                if getattr(self, "seed_manager", None) is not None else {}
-            ),
             "paragraph_index": gs.get("current_paragraph", -1),
             "ir_step_index": gs.get("ir_step_index", -1),
             "background": background,
@@ -352,6 +332,7 @@ class DialogueSubsystem(SubsystemBase):
             "text": {
                 "body": getattr(renderer, "current_text", ""),
                 "speaker": getattr(renderer, "current_character_name", ""),
+                **({"win95": win95.snapshot(renderer.displayed_chars)} if win95 else {}),
                 "force_female": bool(
                     getattr(renderer, "current_force_female", False)
                 ),
@@ -401,7 +382,7 @@ class DialogueSubsystem(SubsystemBase):
         gs["ir_anim_end_time"] = None
         gs["ir_active_anims"] = []
         gs["ir_waiting_for_anim"] = False
-        gs["ks_finished"] = False
+        gs["ks_finished"] = bool(snapshot.get("finished")) if getattr(self, "story_flags_path", None) else False
 
         background = snapshot.get("background")
         if isinstance(background, dict):
@@ -437,24 +418,29 @@ class DialogueSubsystem(SubsystemBase):
         renderer = gs.get("text_renderer")
         text = snapshot.get("text") or {}
         self.current_event_id = snapshot.get("event_id") or self.current_event_id
-        seed_manager = getattr(self, "seed_manager", None)
-        if seed_manager is not None:
-            seed_manager.restore_pending_event(self.current_event_id, snapshot.get("pending_seeds") or {})
-            if renderer is not None:
-                renderer.seed_event_id = self.current_event_id
         if renderer is not None:
+            win95 = getattr(renderer, "win95", None)
+            saved_page = text.get("win95") if win95 else None
+            step_text = (ir_steps[ir_step].get("text") or {}) if ir_steps else {}
             renderer.set_dialogue(
                 text.get("body", ""),
                 text.get("speaker", ""),
                 should_scroll=False,
                 force_female=bool(text.get("force_female", False)),
+                monologue=(saved_page or step_text).get("monologue"),
+                restoring=True,
             )
-            renderer.skip_text()
+            if saved_page:
+                renderer.displayed_chars = win95.restore(saved_page)
+                renderer._total_base_chars = win95.limit
+                renderer.is_text_complete = renderer.displayed_chars >= win95.limit
+            else:
+                renderer.skip_text()
             renderer.auto_mode = False
             renderer.skip_mode = False
             renderer.is_ready_for_next = False
 
-            scroll_state = snapshot.get("scroll") or {}
+            scroll_state = {} if win95 else (snapshot.get("scroll") or {})
             scroll = renderer.scroll_manager
             scroll.scroll_mode = bool(scroll_state.get("active", False))
             scroll.scroll_lines = list(scroll_state.get("scroll_lines") or [])
@@ -498,11 +484,6 @@ class DialogueSubsystem(SubsystemBase):
             # wall-clock state twice and can split a simultaneous shift at a
             # frame boundary.
             update_game(self.game_state)
-            seed_input = self.game_state.get("seed_answer_overlay")
-            if seed_input is not None:
-                from core.ui.debug_hud import get_debug_hud
-
-                seed_input.update(get_debug_hud().enabled)
         except Exception as e:
             print(f"⚠️ DialogueSubsystem update エラー: {e}")
 
@@ -554,19 +535,12 @@ class DialogueSubsystem(SubsystemBase):
         if 'choice_renderer' in gs:
             choice_showing = gs['choice_renderer'].is_choice_showing()
 
-        seed_answer_overlay = gs.get("seed_answer_overlay")
-        seed_input_active = bool(
-            seed_answer_overlay is not None
-            and not getattr(seed_answer_overlay, "suspended", False)
-        )
-        if (gs.get("show_text", True) and seed_answer_overlay is None and not choice_showing
+        if (gs.get("show_text", True) and not choice_showing
                 and not gs["backlog_manager"].is_showing_backlog()):
             from dialogue.controller2 import draw_playback_controls
             draw_playback_controls(gs, self.virtual_screen)
         if 'text_renderer' in gs:
-            if seed_input_active:
-                gs['text_renderer'].render_date()
-            elif not choice_showing:
+            if not choice_showing:
                 gs['text_renderer'].render_text_window(gs)
             else:
                 # 選択肢表示中はトーク文を隠し、日付時刻だけ表示
@@ -574,13 +548,6 @@ class DialogueSubsystem(SubsystemBase):
 
         if choice_showing:
             gs['choice_renderer'].render()
-
-        if seed_input_active:
-            seed_answer_overlay.render()
-
-        seed_list_overlay = gs.get("seed_list_overlay")
-        if seed_list_overlay is not None:
-            seed_list_overlay.render()
 
         # 通知や入力ブロック表示も会話文字ではないため、バックログの
         # 暗幕より先に描画する。
@@ -627,8 +594,6 @@ class DialogueSubsystem(SubsystemBase):
             'choice_renderer',
             'backlog_manager',
             'notification_manager',
-            'seed_answer_overlay',
-            'seed_list_overlay',
         ):
             if key in gs and hasattr(gs[key], 'screen'):
                 gs[key].screen = self.virtual_screen
@@ -654,9 +619,6 @@ class DialogueSubsystem(SubsystemBase):
 
             self.game_state['dialogue_data'] = data
             self.game_state['current_paragraph'] = -1
-            text_renderer = self.game_state.get("text_renderer")
-            if text_renderer is not None:
-                text_renderer.configure_seed_annotations(loader.seed_annotations)
 
             if self.game_state.get('use_ir'):
                 from dialogue.ir_builder import build_ir_from_normalized

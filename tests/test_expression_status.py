@@ -54,6 +54,7 @@ def test_confirmed_corpus_is_explicit_and_exact():
         if inspect_status_text(path.read_text(encoding="utf-8-sig")) == "human_confirmed"
     }
     assert confirmed == {
+        "E000.ks",
         "E001.ks",
         "E002.ks",
         "E003.ks",

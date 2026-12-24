@@ -1,6 +1,7 @@
 import pygame
 
 from core.ui.dim_overlay import SceneDimmer
+from core.ui.classic import ClassicCanvas, CLASSIC_SIZE
 
 from core.config import (
     CHARACTER_GENDERS,
@@ -10,7 +11,9 @@ from core.config import (
     TEXT_MAX_CHARS_PER_LINE,
 )
 from .inline_markup import wrap_markup_text
+from .ir_model import MONOLOGUE_SPEAKERS
 from .name_manager import get_name_manager
+from .win95_dialogue import LINE_HEIGHT, paint_ink
 
 
 class BacklogManager:
@@ -34,6 +37,7 @@ class BacklogManager:
     SCROLLBAR_RIGHT_MARGIN = 24
     MIN_THUMB_SIZE = 28
     HUD_GAP = 8
+    NAME_HEIGHT = 28
 
     def __init__(self, screen, fonts=None, debug=False):
         self.screen = screen
@@ -45,6 +49,7 @@ class BacklogManager:
         self.is_showing = False
         self.text_renderer = None
         self._visible_entries = []
+        self._classic_rows = None
 
         # Pixel scroll: 0 is newest, positive values move the dialogue plane
         # down to reveal older lines above it.
@@ -63,6 +68,15 @@ class BacklogManager:
         self.choice_color = TEXT_COLOR
 
         self._dimmer = SceneDimmer(self.DIM_ALPHA)
+        self._classic_dimmer = SceneDimmer(128)
+
+    @property
+    def _classic(self):
+        return getattr(self.text_renderer, "win95", None)
+
+    @property
+    def _scale_y(self):
+        return self.screen.get_height() / CLASSIC_SIZE[1]
 
     def set_text_renderer(self, text_renderer):
         self.text_renderer = text_renderer
@@ -112,15 +126,22 @@ class BacklogManager:
         return [str(line) for line in lines if str(line).strip()]
 
     def _history_rows(self):
+        classic = self._classic
+        if classic and self._classic_rows is not None:
+            return self._classic_rows
+        get_layout = classic.layout if classic else getattr(self.text_renderer, "_get_text_layout", None)
         rows = []
         for entry in self._visible_entries:
-            get_layout = getattr(self.text_renderer, "_get_text_layout", None)
+            if classic and entry.get("text") == "＿＿＿" and entry.get("speaker") in MONOLOGUE_SPEAKERS:
+                continue
             text_layout = get_layout(entry.get("text", "")) if get_layout else None
             if text_layout is not None:
+                speaker = entry.get("speaker")
+                show_speaker = not classic or (speaker and speaker not in MONOLOGUE_SPEAKERS and speaker != "名無し")
                 for index, line in enumerate(text_layout.lines):
                     rows.append({
                         "entry": entry, "line": line.markup,
-                        "layout_line": line, "show_speaker": index == 0,
+                        "layout_line": line, "show_speaker": show_speaker and index == 0,
                     })
                 continue
             lines = self._entry_rows(entry)
@@ -132,6 +153,8 @@ class BacklogManager:
                         "show_speaker": index == 0,
                     }
                 )
+        if classic:
+            self._classic_rows = rows
         return rows
 
     def _newest_row_y(self):
@@ -143,6 +166,8 @@ class BacklogManager:
         renderer = self.text_renderer
         current_text = getattr(renderer, "current_text", "")
         if not current_text:
+            if self._classic:
+                return base_y + 2 * self._line_height()
             max_lines = max(1, int(getattr(renderer, "max_display_lines", 3)))
             return base_y + (max_lines - 1) * self._line_height()
 
@@ -154,6 +179,9 @@ class BacklogManager:
         if self._entry_key(self._visible_entries[-1]) != self._entry_key(current):
             return base_y
 
+        if self._classic:
+            anchor = self._classic.last_row_y(renderer.displayed_chars)
+            return max(anchor, self._top_clip_y() / self._scale_y + self.NAME_HEIGHT) * self._scale_y
         get_y = getattr(renderer, "get_current_dialogue_last_line_y", None)
         if get_y is None:
             return base_y
@@ -165,9 +193,9 @@ class BacklogManager:
             # Opening the log always resolves an in-progress typewriter line.
             if getattr(renderer, "current_text", ""):
                 renderer.skip_text()
-            renderer.hovered_seed_id = None
 
         self._visible_entries = self._snapshot_entries()
+        self._classic_rows = None
         self.scroll_offset = 0.0
         self._dragging_thumb = False
         self._opened_at_ms = pygame.time.get_ticks()
@@ -184,6 +212,7 @@ class BacklogManager:
             self.text_renderer.resume_after_backlog(now - self._opened_at_ms)
         self.is_showing = False
         self._visible_entries = []
+        self._classic_rows = None
         self._dragging_thumb = False
         self._opened_at_ms = None
         if self.debug:
@@ -207,17 +236,23 @@ class BacklogManager:
         return wrap_markup_text(text, self._max_chars_per_line())
 
     def _line_height(self):
+        if self._classic:
+            return LINE_HEIGHT * self._scale_y
         if self.text_renderer is not None:
             return max(1, int(self.text_renderer.text_line_height))
         return 48
 
     def _text_start_y(self):
+        if self._classic:
+            return 373 * self._scale_y
         if self.text_renderer is not None:
             return int(round(self.text_renderer.text_start_y))
         return 798
 
     def _fixed_edge_margin(self):
         """Margin below a full three-line dialogue, reused at the top."""
+        if self._classic:
+            return round(16 * self._scale_y)
         height = self.screen.get_height()
         max_lines = (
             int(self.text_renderer.max_display_lines)
@@ -229,6 +264,8 @@ class BacklogManager:
 
     def _top_clip_y(self):
         """Keep backlog dialogue out of the fixed date/weather HUD area."""
+        if self._classic:
+            return round((26 if self.text_renderer.date_display_enabled else 14) * self._scale_y)
         top = self._fixed_edge_margin()
         renderer = self.text_renderer
         if renderer is None or not getattr(renderer, "date_display_enabled", False):
@@ -280,10 +317,15 @@ class BacklogManager:
             return []
 
         line_height = self._line_height()
+        name_height = self.NAME_HEIGHT * self._scale_y if self._classic else 0
         layout = []
         next_y = self._newest_row_y()
         for row in reversed(rows):
-            layout.append({**row, "y": next_y})
+            item = {**row, "y": next_y}
+            if name_height and row["show_speaker"]:
+                next_y -= name_height
+                item["name_y"] = next_y
+            layout.append(item)
             next_y -= line_height
         layout.reverse()
         return layout
@@ -294,7 +336,7 @@ class BacklogManager:
             self.max_scroll_offset = 0.0
             self.scroll_offset = 0.0
             return layout
-        oldest_y = layout[0]["y"]
+        oldest_y = layout[0].get("name_y", layout[0]["y"])
         self.max_scroll_offset = float(max(0, self._viewport_rect().top - oldest_y))
         self.scroll_offset = max(0.0, min(self.scroll_offset, self.max_scroll_offset))
         return layout
@@ -442,7 +484,8 @@ class BacklogManager:
         return True
 
     def _render_dim(self):
-        self._dimmer.render(self.screen)
+        dimmer = self._classic_dimmer if self._classic else self._dimmer
+        dimmer.render(self.screen)
 
     @staticmethod
     def _draw_bevel(surface, rect, raised=True):
@@ -531,12 +574,14 @@ class BacklogManager:
         renderer = self.text_renderer
         if renderer is None:
             return
+        if self._classic:
+            self._render_classic_entries(layout)
+            return
 
         viewport = self._viewport_rect()
         old_clip = self.screen.get_clip()
         self.screen.set_clip(viewport)
         try:
-            line_height = self._line_height()
             offset = int(round(self.scroll_offset))
             for item in layout:
                 entry = item["entry"]
@@ -572,6 +617,27 @@ class BacklogManager:
                 )
         finally:
             self.screen.set_clip(old_clip)
+
+    def _render_classic_entries(self, layout):
+        canvas = ClassicCanvas(self.screen)
+        ink = pygame.Surface(CLASSIC_SIZE, pygame.SRCALPHA)
+        scale = self._scale_y
+        viewport = self._viewport_rect()
+        top, bottom = round(viewport.top / scale), round(viewport.bottom / scale)
+        canvas.surface.set_clip(pygame.Rect(0, top, CLASSIC_SIZE[0], bottom - top))
+        for item in layout:
+            y = round((item["y"] + self.scroll_offset) / scale)
+            name_y = round((item.get("name_y", item["y"]) + self.scroll_offset) / scale)
+            if y + LINE_HEIGHT <= top or name_y >= bottom:
+                continue
+            entry = item["entry"]
+            speaker = entry.get("speaker")
+            name_color, body_color = self.get_character_colors(speaker, entry.get("force_female", False))
+            if "name_y" in item:
+                self._classic.draw_name(ink, speaker, name_y, name_color)
+            self._classic.draw_line(ink, item["layout_line"], y, body_color)
+        paint_ink(canvas.surface, ink)
+        canvas.present()
 
     def render(self):
         if not self.is_showing:

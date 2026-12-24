@@ -1,4 +1,6 @@
 import io
+
+import pygame
 from collections import OrderedDict
 from contextlib import redirect_stdout
 
@@ -9,7 +11,7 @@ def test_get_image_debug_logs_request_cache_hit_and_load(monkeypatch):
     manager = ImageManager(debug=True)
     manager.image_paths = {"eye": {"EYE01": "eye01.png"}}
     cache_key = "eye01.png_original"
-    manager.image_cache = OrderedDict([(cache_key, object())])
+    manager.image_cache = OrderedDict([(cache_key, pygame.Surface((1, 1)))])
 
     output = io.StringIO()
     with redirect_stdout(output):
@@ -24,7 +26,7 @@ def test_get_image_debug_logs_request_cache_hit_and_load(monkeypatch):
     monkeypatch.setattr(
         manager,
         "_load_image_immediately",
-        lambda filepath, size, key: object(),
+        lambda filepath, size, key: pygame.Surface((1, 1)),
     )
 
     output = io.StringIO()
@@ -43,7 +45,7 @@ def test_get_image_does_not_trace_when_debug_is_disabled(monkeypatch):
     monkeypatch.setattr(
         manager,
         "_load_image_immediately",
-        lambda filepath, size, key: object(),
+        lambda filepath, size, key: pygame.Surface((1, 1)),
     )
 
     output = io.StringIO()

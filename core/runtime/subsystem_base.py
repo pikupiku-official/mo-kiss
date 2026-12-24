@@ -1,7 +1,7 @@
 """
 subsystem_base.py - サブシステム基底クラス
 
-全サブシステム（MainMenu / HomeModule / FieldMap / DialogueSubsystem 等）が
+全サブシステム（MainMenu / DayScheduleScreen / DialogueSubsystem 等）が
 継承する抽象基底クラス。
 
 統一インターフェース:
@@ -35,7 +35,7 @@ class SubsystemBase(ABC):
                     この引数を無視する実装もある（例: MainMenu, DialogueSubsystem）。
 
         Returns:
-            str | None: 遷移先を表す文字列（例: "go_to_map", "go_to_menu"）
+            str | None: 遷移先を表す文字列（例: "go_to_load", "go_to_menu"）
                         遷移しない場合は None
         """
         pass

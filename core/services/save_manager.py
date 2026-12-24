@@ -2,7 +2,8 @@ import os
 import shutil
 import json
 import csv
-from datetime import datetime
+import tempfile
+from datetime import date, datetime
 from typing import Any, List, Dict, Optional
 from core.path_utils import get_project_root, get_current_state_dir
 from core.services.time_manager import to_zenkaku
@@ -25,8 +26,8 @@ class SaveManager:
             "time_state.json", 
             "player_name.json",
             "dialogue_state.json",
-            "seed_state.json",
             "resume_state.json",
+            "story_flags.json",
         ]
         
         # ディレクトリが存在しない場合は作成
@@ -140,9 +141,10 @@ class SaveManager:
             print(f"[SAVE] resume_state.json write failed: {error}")
             return False
 
-    def get_resume_state(self) -> Dict[str, Any]:
+    def get_resume_state(self, slot_name=None) -> Dict[str, Any]:
         """Read the currently loaded semantic scene snapshot."""
-        path = os.path.join(self.current_state_dir, "resume_state.json")
+        directory = self.current_state_dir if slot_name is None else os.path.join(self.save_dir, slot_name)
+        path = os.path.join(directory, "resume_state.json")
         try:
             with open(path, "r", encoding="utf-8") as handle:
                 state = json.load(handle)
@@ -150,41 +152,23 @@ class SaveManager:
         except (OSError, ValueError, TypeError):
             return {}
 
-    def save_game(self, slot_name: str, thumbnail_surface=None) -> bool:
+    def save_game(self, slot_name: str, thumbnail_surface=None, *, required_resume_version=None) -> bool:
         """現在のゲーム状態を指定スロット名に保存"""
         try:
             slot_path = os.path.join(self.save_dir, slot_name)
-            
-            # セーブスロットディレクトリを作成（存在する場合は削除して再作成）
-            if os.path.exists(slot_path):
-                shutil.rmtree(slot_path)
-            os.makedirs(slot_path)
-            
-            # current_stateの各ファイルをセーブスロットにコピー
-            for filename in self.state_files:
-                src_path = os.path.join(self.current_state_dir, filename)
-                dst_path = os.path.join(slot_path, filename)
-                
-                if os.path.exists(src_path):
-                    shutil.copy2(src_path, dst_path)
-                    print(f"[SAVE] {filename} -> {slot_name}")
-                else:
-                    print(f"[SAVE] 警告: {filename}が見つかりません")
-            
-            # サムネイル保存
-            try:
-                import pygame as _pg
-                screen = (
-                    thumbnail_surface
-                    if thumbnail_surface is not None
-                    else _pg.display.get_surface()
-                )
-                if screen:
-                    thumbnail = _pg.transform.scale(screen, (320, 240))
-                    _pg.image.save(thumbnail, os.path.join(slot_path, "thumbnail.png"))
-                    print(f"[SAVE] thumbnail.png -> {slot_name}")
-            except Exception as _te:
-                print(f"[SAVE] サムネイル保存スキップ: {_te}")
+            with tempfile.TemporaryDirectory(prefix=".mokiss-save-", dir=self.save_dir) as work:
+                prepared = os.path.join(work, "slot")
+                os.mkdir(prepared)
+                for filename in self.state_files:
+                    source = os.path.join(self.current_state_dir, filename)
+                    if required_resume_version is not None or os.path.exists(source):
+                        shutil.copy2(source, os.path.join(prepared, filename))
+                self._stage_thumbnail(prepared, thumbnail_surface)
+                if required_resume_version is not None:
+                    self._validate_schedule_files(prepared, required_resume_version)
+                    if self.has_save(slot_name) and self.get_resume_state(slot_name).get("version") != required_resume_version:
+                        raise ValueError("旧形式のセーブデータは上書きできません")
+                self._replace_state_directory(prepared, slot_path)
             print(f"✅ ゲームを{slot_name}に保存しました")
             return True
             
@@ -192,7 +176,7 @@ class SaveManager:
             print(f"❌ セーブエラー ({slot_name}): {e}")
             return False
     
-    def load_game(self, slot_name: str) -> bool:
+    def load_game(self, slot_name: str, *, required_resume_version=None) -> bool:
         """指定スロット名からゲーム状態を読み込み"""
         try:
             slot_path = os.path.join(self.save_dir, slot_name)
@@ -200,6 +184,19 @@ class SaveManager:
             if not os.path.exists(slot_path):
                 print(f"❌ {slot_name}にセーブデータがありません")
                 return False
+            if required_resume_version is not None:
+                parent = os.path.dirname(self.current_state_dir)
+                with tempfile.TemporaryDirectory(prefix=".mokiss-load-", dir=parent) as work:
+                    prepared = os.path.join(work, "state")
+                    os.mkdir(prepared)
+                    for filename in self.state_files:
+                        shutil.copy2(os.path.join(slot_path, filename), os.path.join(prepared, filename))
+                    self._validate_schedule_files(prepared, required_resume_version)
+                    self._merge_completed_event_defaults(prepared)
+                    self._replace_state_directory(prepared, self.current_state_dir)
+                self._reload_managers()
+                print(f"✅ {slot_name}からゲームを読み込みました")
+                return True
             
             # セーブスロットの各ファイルをcurrent_stateにコピー
             for filename in self.state_files:
@@ -211,13 +208,6 @@ class SaveManager:
                     print(f"[LOAD] {slot_name} -> {filename}")
                 else:
                     print(f"[LOAD] 警告: {filename}が{slot_name}にありません")
-                    if filename == "seed_state.json":
-                        template_path = os.path.join(
-                            self.templates_dir, "seed_state_template.json"
-                        )
-                        if os.path.exists(template_path):
-                            shutil.copy2(template_path, dst_path)
-                            print("[LOAD] 旧セーブ用にseed_state.jsonを初期化")
 
             self._merge_completed_event_defaults()
             
@@ -230,6 +220,52 @@ class SaveManager:
         except Exception as e:
             print(f"❌ ロードエラー ({slot_name}): {e}")
             return False
+
+    @staticmethod
+    def _stage_thumbnail(directory: str, thumbnail_surface):
+        try:
+            import pygame
+            screen = thumbnail_surface if thumbnail_surface is not None else pygame.display.get_surface()
+            if screen is not None:
+                thumbnail = pygame.transform.scale(screen, (320, 240))
+                pygame.image.save(thumbnail, os.path.join(directory, "thumbnail.png"))
+        except Exception as exc:
+            print(f"[SAVE] サムネイル保存スキップ: {exc}")
+
+    @staticmethod
+    def _validate_schedule_files(directory: str, version: int):
+        with open(os.path.join(directory, "resume_state.json"), encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+        if snapshot["version"] != version:
+            raise ValueError("セーブの形式が本編に対応していません")
+        with open(os.path.join(directory, "time_state.json"), encoding="utf-8") as handle:
+            state = json.load(handle)
+        game_date = date(state["year"], state["month"], state["day"])
+        if game_date.isoformat() != snapshot["day"]["date"]:
+            raise ValueError("セーブデータの日付が予定と一致しません")
+
+    @staticmethod
+    def _replace_state_directory(prepared: str, target: str):
+        backup_dir = tempfile.mkdtemp(prefix=".mokiss-previous-", dir=os.path.dirname(target))
+        backup = os.path.join(backup_dir, "state")
+        old_moved = False
+        try:
+            if os.path.exists(target):
+                os.replace(target, backup)
+                old_moved = True
+            try:
+                os.replace(prepared, target)
+            except OSError:
+                if old_moved:
+                    os.replace(backup, target)
+                    old_moved = False
+                raise
+            old_moved = False
+        finally:
+            if old_moved:
+                print(f"[SAVE] 保存済みデータの退避先: {backup}")
+            else:
+                shutil.rmtree(backup_dir, ignore_errors=True)
     
     
     
@@ -259,8 +295,8 @@ class SaveManager:
                 "time_state.json": "time_state_template.json",
                 "player_name.json": "player_name_template.json",
                 "dialogue_state.json": "dialogue_state_template.json",
-                "seed_state.json": "seed_state_template.json",
                 "resume_state.json": "resume_state_template.json",
+                "story_flags.json": "story_flags_template.json",
             }
             
             for current_name, template_name in template_mapping.items():
@@ -312,16 +348,13 @@ class SaveManager:
             nm._name_manager = NameManager()
             print("[RELOAD] NameManager再読み込み完了")
 
-            from .seed_manager import reload_seed_manager
-            reload_seed_manager()
-            print("[RELOAD] SeedManager再読み込み完了")
             
         except Exception as e:
             print(f"[RELOAD] マネージャー再読み込みエラー: {e}")
 
-    def _merge_completed_event_defaults(self):
+    def _merge_completed_event_defaults(self, state_directory=None):
         """Add newly authored event rows to older saves without changing progress."""
-        current_path = os.path.join(self.current_state_dir, "completed_events.csv")
+        current_path = os.path.join(state_directory or self.current_state_dir, "completed_events.csv")
         template_path = os.path.join(
             self.templates_dir, "completed_events_template.csv"
         )

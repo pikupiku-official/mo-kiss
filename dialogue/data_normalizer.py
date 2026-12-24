@@ -317,6 +317,8 @@ def normalize_dialogue_data(raw_data):
                 scroll_continue,  # スクロール継続フラグ
                 bool(entry.get('force_female', False))  # 行単位の女性色指定
             ])
+            if 'monologue' in entry:
+                normalized_data[-1][13]['monologue'] = entry['monologue']
                 
         elif entry_type == 'move':
             # 移動コマンドを正規化形式で追加
@@ -400,7 +402,7 @@ def normalize_dialogue_data(raw_data):
             normalized_data.append(entry)
             print(f"[NORMALIZE] event_unlock追加: {entry}")
 
-        elif entry_type in ('event_control', 'seed_answer', 'seed_retry'):
+        elif entry_type == 'event_control':
             normalized_data.append(entry)
 
         elif entry_type == 'standalone_step':

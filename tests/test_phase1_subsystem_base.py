@@ -213,60 +213,6 @@ class TestMainMenuInheritance:
 
 
 # ─────────────────────────────────────────────
-# グループ3: HomeModule の継承テスト
-# ─────────────────────────────────────────────
-
-class TestHomeModuleInheritance:
-    """HomeModule が SubsystemBase を正しく継承しているか"""
-
-    def test_homemodule_inherits_subsystembase(self, pygame_screen):
-        """HomeModule は SubsystemBase のサブクラスである"""
-        from core.runtime.subsystem_base import SubsystemBase
-        from home.home import HomeModule
-
-        assert issubclass(HomeModule, SubsystemBase), \
-            "HomeModule が SubsystemBase を継承していない"
-
-    def test_homemodule_instantiable(self, pygame_screen):
-        """HomeModule(screen) がエラーなくインスタンス化できる"""
-        from home.home import HomeModule
-        home = HomeModule(pygame_screen)
-        assert home is not None
-
-    def test_homemodule_handle_events_takes_events_list(self, pygame_screen):
-        """HomeModule.handle_events(events) が list を受け取れる"""
-        from home.home import HomeModule
-        home = HomeModule(pygame_screen)
-        result = home.handle_events([])
-        assert result is None or isinstance(result, str), \
-            f"戻り値が str | None でない: {type(result)}"
-
-    def test_homemodule_update_callable(self, pygame_screen):
-        """HomeModule.update() が呼べる"""
-        from home.home import HomeModule
-        home = HomeModule(pygame_screen)
-        home.update()  # 例外なし
-
-    def test_homemodule_render_callable(self, pygame_screen):
-        """HomeModule.render() が呼べる"""
-        from home.home import HomeModule
-        home = HomeModule(pygame_screen)
-        home.render()  # 例外なし
-
-    def test_homemodule_cleanup_callable(self, pygame_screen):
-        """HomeModule.cleanup() が呼べる"""
-        from home.home import HomeModule
-        home = HomeModule(pygame_screen)
-        home.cleanup()  # 例外なし
-
-    def test_homemodule_on_enter_callable(self, pygame_screen):
-        """HomeModule.on_enter() が呼べる"""
-        from home.home import HomeModule
-        home = HomeModule(pygame_screen)
-        home.on_enter()  # 例外なし
-
-
-# ─────────────────────────────────────────────
 # グループ4: ライフサイクルの統合テスト
 # ─────────────────────────────────────────────
 
@@ -320,32 +266,12 @@ class TestLifecycleIntegration:
         assert call_log == ['A.on_enter', 'A.cleanup', 'B.on_enter'], \
             f"2回目切り替えのログが不正: {call_log}"
 
-    def test_mainmenu_and_homemodule_lifecycle(self, pygame_screen):
-        """MainMenu → HomeModule の切り替えで例外が出ない"""
-        from core.runtime.subsystem_base import SubsystemBase
-        from menu.main_menu import MainMenu
-        from home.home import HomeModule
-
-        switcher = self._make_switch_to(SubsystemBase)
-        switcher.switch_to(MainMenu(pygame_screen), "menu")
-        switcher.switch_to(HomeModule(pygame_screen), "home")
-        # 例外が発生しなければ OK
-
-
-# ─────────────────────────────────────────────
-# グループ5: 既存機能への非回帰テスト
-# ─────────────────────────────────────────────
-
 class TestRegressionPhase1:
     """フェーズ1 実施後も既存機能が壊れていないか"""
 
     def test_mainmenu_module_still_importable_standalone(self):
         """menu/main_menu.py が単独でインポートできる（他の依存が壊れていない）"""
         from menu import main_menu  # noqa: F401
-
-    def test_homemodule_module_still_importable_standalone(self):
-        """home/home.py が単独でインポートできる"""
-        from home import home  # noqa: F401
 
     def test_mainmenu_has_draw_method(self, pygame_screen):
         """MainMenu.draw() が残っている（既存コードが draw() を直接呼んでいる場合の保険）"""
@@ -354,13 +280,3 @@ class TestRegressionPhase1:
         # draw() が残っているか、もしくは render() がそれを兼ねているか
         has_draw = hasattr(menu, 'draw') or hasattr(menu, 'render')
         assert has_draw, "draw/render メソッドが消えている"
-
-    def test_homemodule_handle_events_accepts_pygame_events(self, pygame_screen):
-        """HomeModule.handle_events() に実際の pygame.event リストを渡せる"""
-        import pygame
-        from home.home import HomeModule
-
-        pygame.event.clear()
-        events = pygame.event.get()   # 空リストのはずだが型は正しい
-        home = HomeModule(pygame_screen)
-        home.handle_events(events)    # 例外なし

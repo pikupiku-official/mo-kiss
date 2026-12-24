@@ -9,6 +9,9 @@ import os
 import sys
 
 
+TITLE_IMAGE_PATH = "images/UI/title.png"
+
+
 def get_current_state_dir(project_root=None):
     """Separate launch profiles can share assets without sharing progress."""
     profile = os.environ.get("MOKISS_PROFILE_ROOT")

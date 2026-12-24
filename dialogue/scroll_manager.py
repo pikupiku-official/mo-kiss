@@ -163,6 +163,9 @@ class ScrollManager:
     
     def process_scroll_stop_command(self):
         """scroll-stopコマンドによるスクロール終了 - 次のテキストから新しい表示を開始"""
+        page = getattr(self.text_renderer, "win95", None)
+        if page:
+            page.break_before_next = True
         if self.debug:
             print(f"[SCROLL] scroll-stopコマンドによりスクロール終了、次のテキストから新規表示開始")
         

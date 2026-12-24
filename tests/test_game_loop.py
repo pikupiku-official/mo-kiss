@@ -26,7 +26,7 @@ def _application(calls, subsystem):
         current_subsystem=subsystem,
         clock=_Clock(calls),
         _gather_normalized_events=lambda: ["event"],
-        _poll_mock_overlay_shortcuts=lambda events: False,
+        _poll_option_shortcut=lambda events: False,
         _queue_events_for_dialogue=lambda events: calls.append(("queue", events)),
         _handle_transition=lambda result: calls.append(("transition", result)),
         _present_virtual_screen=lambda: calls.append("present"),
@@ -172,40 +172,3 @@ def test_f8_toggles_global_debug_hud_and_is_consumed(monkeypatch):
     assert hud.enabled is True
     assert calls[0] == []
     hud.enabled = False
-
-
-def test_f9_is_routed_before_dialogue_legacy_event_queue(monkeypatch):
-    calls = []
-
-    class SeedList:
-        def __init__(self):
-            self.is_showing = False
-
-        def toggle(self):
-            self.is_showing = not self.is_showing
-            return self.is_showing
-
-    class Dialogue(_DialogueMarker):
-        def __init__(self):
-            self.seed_list = SeedList()
-            self.game_state = {"seed_list_overlay": self.seed_list}
-
-        def handle_events(self):
-            calls.append("dialogue.handle")
-
-        def update(self):
-            pass
-
-        def render(self):
-            pass
-
-    app = _application(calls, Dialogue())
-    app._gather_normalized_events = lambda: [
-        pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F9, mod=0)
-    ]
-    monkeypatch.setattr(pygame.display, "flip", lambda: None)
-
-    GameLoop(app, dialogue_type=_DialogueMarker).run_frame()
-
-    assert app.current_subsystem.seed_list.is_showing is True
-    assert ("queue", []) in calls

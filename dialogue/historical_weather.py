@@ -54,6 +54,8 @@ class HistoricalWeather:
 
         weather = entry.get("weather", "")
         hour_key = PERIOD_TO_HOUR.get(period)
+        if isinstance(period, str) and len(period) == 5 and period[2] == ":":
+            hour_key = period[:2]
         temp = None
         if hour_key:
             temp = (entry.get("fuchu_temperature") or {}).get(hour_key)

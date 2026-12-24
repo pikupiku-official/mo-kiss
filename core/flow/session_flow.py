@@ -1,6 +1,7 @@
 """Save-slot and resume-state flow for the application shell."""
 
-from core.flow.game_flow import Navigate, Scene
+
+SCHEDULE_SAVE_VERSION = 2
 
 
 class SessionFlow:
@@ -19,85 +20,98 @@ class SessionFlow:
         self._dialogue_factory = dialogue_factory
         self._dialogue_type = dialogue_type
 
-    @staticmethod
-    def serialize_completion(completion):
-        if isinstance(completion, Navigate):
-            return {"type": "navigate", "scene": completion.scene.value}
-        if isinstance(completion, str):
-            return {"type": "legacy", "value": completion}
-        return None
-
-    @staticmethod
-    def deserialize_completion(data):
-        if not isinstance(data, dict):
-            return None
-        if data.get("type") == "navigate":
-            try:
-                return Navigate(Scene(data.get("scene")))
-            except ValueError:
-                return None
-        if data.get("type") == "legacy":
-            return data.get("value")
-        return None
-
     def build_resume_state(self, mode=None):
         app = self.application
         mode = mode or app.current_mode
-        state = {"version": 1, "mode": mode}
+        state = {"version": SCHEDULE_SAVE_VERSION, "mode": mode, "day": app.day_flow.snapshot()}
+        if mode == "day_schedule":
+            state["selection"] = app.current_subsystem.snapshot_selection()
         if mode == "dialogue" and isinstance(
             app.current_subsystem, self._dialogue_type
         ):
             state["dialogue"] = app.current_subsystem.export_save_state()
-            state["completion"] = self.serialize_completion(
-                app.dialogue_completion_result
-            )
         return state
+
+    def slot_access_error(self, slot_name: str, mode: str) -> str | None:
+        """Check compatibility before a slot can replace the live state."""
+        manager = self._save_manager_getter()
+        if not manager.has_save(slot_name):
+            return None
+        state = manager.get_resume_state(slot_name)
+        if state.get("version") != SCHEDULE_SAVE_VERSION:
+            return "旧形式のセーブデータです"
+        if mode == "load":
+            try:
+                self._read_schedule_snapshot(state)
+            except (KeyError, TypeError, ValueError):
+                return "予定のセーブデータを復元できません"
+        return None
+
+    def load_manual_slot(self, slot_name: str) -> bool:
+        manager = self._save_manager_getter()
+        if self.slot_access_error(slot_name, "load"):
+            return False
+        return manager.load_game(slot_name, required_resume_version=SCHEDULE_SAVE_VERSION)
 
     def save_manual_slot(self, slot_name: str, thumbnail_surface=None) -> bool:
         manager = self._save_manager_getter()
-        if not manager.write_resume_state(self.build_resume_state()):
+        if self.slot_access_error(slot_name, "save"):
+            return False
+        state = self.build_resume_state()
+        self._read_schedule_snapshot(state)
+        if not manager.write_resume_state(state):
             return False
         return manager.save_game(
             slot_name,
             thumbnail_surface=thumbnail_surface,
+            required_resume_version=SCHEDULE_SAVE_VERSION,
         )
-
-    def autosave(self, mode: str, slot_name: str) -> bool:
-        manager = self._save_manager_getter()
-        manager.write_resume_state(self.build_resume_state(mode))
-        return manager.save_game(slot_name)
 
     def resume_loaded_state(self) -> None:
         app = self.application
         state = self._save_manager_getter().get_resume_state()
         mode = state.get("mode")
-        app.reload_game_systems()
 
-        if mode == "dialogue" and isinstance(state.get("dialogue"), dict):
-            if self._resume_dialogue(state):
-                return
-
-        app.dialogue_completion_result = None
-        app.current_event_id = None
-        if mode == "home":
-            app.switch_to_home()
+        app.day_flow.state = self._read_schedule_snapshot(state)
+        if mode == "day_schedule":
+            app.switch_to_day_schedule(state["selection"])
         else:
-            app.switch_to_map()
+            self._resume_dialogue(state)
 
-    def _resume_dialogue(self, state) -> bool:
+    def _read_schedule_snapshot(self, state):
+        if state.get("version") != SCHEDULE_SAVE_VERSION or state.get("mode") not in ("day_schedule", "dialogue"):
+            raise ValueError("セーブの形式が本編に対応していません")
+        day_flow = self.application.day_flow
+        playback = state["mode"] == "dialogue"
+        day = day_flow.read_snapshot(state["day"], playback=playback)
+        if playback:
+            snapshot = state["dialogue"]
+            event_id = day.current_event_id
+            if (
+                snapshot["event_id"] != event_id
+                or snapshot["event_file"] != f"events/{event_id}.ks"
+                or state.get("completion") is not None
+            ):
+                raise ValueError("セーブ時の会話が予定と一致しません")
+        else:
+            selection = state["selection"]
+            options, _ = day_flow.choices(day)
+            valid_keys = {key for key, _ in options}
+            checked = selection["checked"]
+            if (
+                not isinstance(checked, list)
+                or any(not isinstance(key, str) or key not in valid_keys for key in checked)
+                or type(selection["focus"]) is not int or not 0 <= selection["focus"] <= len(options)
+                or type(selection["top"]) is not int or not 0 <= selection["top"] <= len(options)
+            ):
+                raise ValueError("セーブ時のチェック項目を復元できません")
+        return day
+
+    def _resume_dialogue(self, state) -> None:
         app = self.application
         snapshot = state["dialogue"]
-        event_file = snapshot.get("event_file")
-        if not event_file and snapshot.get("event_id"):
-            event_file = f"events/{snapshot['event_id']}.ks"
-        if not event_file:
-            return False
-
+        event_file = snapshot["event_file"]
         dialogue = self._dialogue_factory(event_file)
         dialogue.restore_save_state(snapshot)
         app.current_event_id = dialogue.current_event_id
-        app.dialogue_completion_result = self.deserialize_completion(
-            state.get("completion")
-        )
         app.switch_to(dialogue, "dialogue")
-        return True

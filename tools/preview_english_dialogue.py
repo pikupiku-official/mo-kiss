@@ -26,11 +26,11 @@ from dialogue.text_renderer import TextRenderer
 ENGLISH = (
     'The rain had finally stopped, but the street was still empty. '
     'I could hear footsteps behind me, slow and steady. '
-    '"Did you find the [seed id="LETTER"]blue envelope[/seed]?" she asked. '
+    '"Did you find the blue envelope?" she asked. '
     'Dr. Smith had left at 3.14, and nobody had seen him since. '
     'I looked back at the house. A single light was still burning in the window.'
 )
-MIXED = '彼は Good morning と言って、{封筒|ふうとう}を指した。中には [seed id="KEY"]small key[/seed] が入っていた。'
+MIXED = '彼は Good morning と言って、{封筒|ふうとう}を指した。中には small key が入っていた。'
 
 
 def main():
@@ -46,7 +46,6 @@ def main():
     presenter = WindowController(window, screen)
     presenter.pointer_image = None
     renderer = TextRenderer(screen)
-    renderer.seed_manager = type('Seeds', (), {'can_show': lambda self, seed: True})()
     backlog = BacklogManager(screen)
     backlog.set_text_renderer(renderer)
     renderer.set_backlog_manager(backlog)

@@ -258,6 +258,14 @@ def test_dialogue_snapshot_restores_settled_visual_and_choice_state():
     assert target._pending_resume_bgm["file"] == "theme.ogg"
 
 
+def _scheduled_dialogue(app):
+    from datetime import date
+    from core.flow.day_flow import DayFlow, DaySchedule, DayState
+    day = date(1999, 6, 7)
+    app.day_flow = DayFlow(DaySchedule({day: ("E001",)}, []), None)
+    app.day_flow.state = DayState(day, (), ("E001",))
+
+
 def test_application_resumes_loaded_dialogue_snapshot(monkeypatch):
     import main
 
@@ -271,12 +279,15 @@ def test_application_resumes_loaded_dialogue_snapshot(monkeypatch):
         get_resume_state=lambda: {
             "mode": "dialogue",
             "dialogue": snapshot,
-            "completion": {"type": "navigate", "scene": "map"},
+            "completion": None,
+            "version": 2,
+            "day": app.day_flow.snapshot(),
         }
     )
 
     class FakeDialogue:
-        def __init__(self, screen, virtual_screen, event_file):
+        def __init__(self, screen, virtual_screen, event_file, *, story_flags_path):
+            self.game_state = {"text_renderer": SimpleNamespace(set_event_datetime=lambda value: None)}
             self.current_event_id = "E001"
 
         def restore_save_state(self, value):
@@ -293,20 +304,17 @@ def test_application_resumes_loaded_dialogue_snapshot(monkeypatch):
     app.screen = pygame.Surface((1440, 1080))
     app.virtual_screen = app.screen
     app.window_surface = None
-    app.map_system = None
-    app.home_module = None
-    app.dialogue_completion_result = None
     app.current_event_id = None
-    app.reload_game_systems = lambda: None
     monkeypatch.setattr(main, "get_save_manager", lambda: manager)
     monkeypatch.setattr(main, "DialogueSubsystem", FakeDialogue)
 
+    _scheduled_dialogue(app)
     app.resume_loaded_state()
 
     assert restored == [snapshot, "entered"]
     assert app.current_mode == "dialogue"
     assert app.current_event_id == "E001"
-    assert app.dialogue_completion_result.scene.value == "map"
+    assert app.day_flow.state.current_event_id == "E001"
 
 
 def test_application_saves_dialogue_resume_state_with_pre_option_frame(
@@ -335,8 +343,11 @@ def test_application_saves_dialogue_resume_state_with_pre_option_frame(
 
     app = main.GameApplication.__new__(main.GameApplication)
     app.scene_manager = SceneManager(initial_mode="dialogue")
+    _scheduled_dialogue(app)
     app.current_subsystem = DialogueStub()
-    app.dialogue_completion_result = None
+    (tmp_path / "data/current_state/time_state.json").write_text(
+        json.dumps({"year": 1999, "month": 6, "day": 7}), encoding="utf-8"
+    )
     app._option_snapshot = pygame.Surface((40, 30))
     app._option_snapshot.fill((90, 80, 70))
     monkeypatch.setattr(main, "get_save_manager", lambda: manager)

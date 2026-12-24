@@ -91,7 +91,7 @@ def build_ir_from_normalized(dialogue_data: List[Any]) -> Dict[str, Any]:
                 params = _normalize_rain_params(entry)
             if action_type in ("haze_show", "haze_hide"):
                 params = _normalize_haze_params(entry)
-            if action_type in ("chara_shift", "chara_show", "chara_hide", "cg_show", "cg_shift", "cg_hide", "movie_show", "movie_hide", "rain_sound", "rain_sound_stop", "haze_show", "haze_hide", "character", "if_start", "if_end", "flag_set", "event_unlock", "event_control", "seed_answer", "seed_retry"):
+            if action_type in ("chara_shift", "chara_show", "chara_hide", "cg_show", "cg_shift", "cg_hide", "movie_show", "movie_hide", "rain_sound", "rain_sound_stop", "haze_show", "haze_hide", "character", "if_start", "if_end", "flag_set", "event_unlock", "event_control"):
                 action = make_action(
                     action=action_type,
                     target=target,
@@ -176,6 +176,7 @@ def build_ir_from_normalized(dialogue_data: List[Any]) -> Dict[str, Any]:
             body=text_or_cmd or "",
             scroll=bool(entry[11]) if len(entry) > 11 else False,
             force_female=bool(entry[12]) if len(entry) > 12 else False,
+            monologue=entry[13].get("monologue") if len(entry) > 13 and isinstance(entry[13], dict) else None,
         )
         shift_action = _action_for_expression(entry, last_expressions)
         combined_actions = list(pending_actions)

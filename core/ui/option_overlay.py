@@ -6,15 +6,14 @@ option_overlay.py - OPTION visual frontends
 handle_events() は既存呼び出しとの互換用として残している。
 
 parent_mode によってセーブ/ロードボタンの有効/無効を切り替える:
-    "map" / "home" → save_enabled = True
-    "dialogue" / "menu" / "title" → save_enabled = False  (設計書準拠)
+    "day_schedule" / "dialogue" → save_enabled = True
+    "menu" / "title" → save_enabled = False  (設計書準拠)
 
 戻り値:
     "resume"      → オーバーレイを閉じてゲームに戻る
     "go_to_menu"  → メインメニューへ
     "quit"        → ゲーム終了
 
-参照: docs/設計_システム.md  OPTION（Overlay）セクション
 """
 
 import os
@@ -24,9 +23,7 @@ from core.path_utils import get_project_root
 from core.services.settings_manager import get_settings_manager
 
 
-_SAVE_MODES = {"map", "home"}
-_MOCK_FRAME_DURATION_MS = 100
-_MOCK_CLOSE_FRAME_DURATION_MS = 50
+_SAVE_MODES = {"day_schedule", "dialogue"}
 _OPTION_OPEN_FRAME_DURATION_MS = 150
 _OPTION_CLOSE_FRAME_DURATION_MS = 50
 _OPTION_HIDDEN_PIXELS = (400, 200, 0)
@@ -38,7 +35,6 @@ _OPTION_ACTIONS = {
     2: "go_to_menu",
     3: "save",
     4: "load",
-    5: "return_to_morning",
     6: "settings",
 }
 
@@ -61,7 +57,7 @@ _SETTINGS_KEYS = (
 class OptionOverlay:
     """OPTIONポーズオーバーレイ"""
 
-    def __init__(self, screen: pygame.Surface, parent_mode: str = "map"):
+    def __init__(self, screen: pygame.Surface, parent_mode: str = "day_schedule"):
         self.screen = screen
         self.parent_mode = parent_mode
         self.save_enabled = parent_mode in _SAVE_MODES
@@ -178,92 +174,6 @@ class OptionOverlay:
         buttons.append(("ゲーム終了", pygame.Rect(cx, y, btn_w, btn_h), "quit"))
 
         return buttons
-
-
-class MockOptionOverlay:
-    """モック用の画像シーケンスを表示するだけのオーバーレイ"""
-
-    def __init__(self, screen: pygame.Surface, frame_names: tuple[str, str, str]):
-        self.screen = screen
-        self.frame_names = frame_names
-        self._opened_at_ms = pygame.time.get_ticks()
-        self._closing_started_at_ms = None
-        self._frames = self._load_frames()
-
-    def _load_frames(self) -> list[pygame.Surface]:
-        frames = []
-        ui_dir = os.path.join(get_project_root(), "images", "UI")
-        for frame_name in self.frame_names:
-            frame_path = os.path.join(ui_dir, frame_name)
-            try:
-                frames.append(pygame.image.load(frame_path).convert_alpha())
-            except Exception:
-                fallback = pygame.Surface(self.screen.get_size())
-                fallback.fill((24, 24, 24))
-                frames.append(fallback)
-        return frames
-
-    def handle_events(self, events=None) -> str | None:
-        if events is None:
-            events = pygame.event.get()
-        for event in events:
-            if event.type == pygame.QUIT:
-                return "quit"
-        if self._closing_started_at_ms is not None and self._is_close_animation_finished():
-            return "resume"
-        return None
-
-    def start_close(self):
-        if self._closing_started_at_ms is None:
-            self._closing_started_at_ms = pygame.time.get_ticks()
-
-    def start_close_if_elapsed(self, delay_ms: int) -> bool:
-        """表示開始から指定時間が過ぎていれば閉じるアニメーションを始める。"""
-        if self._closing_started_at_ms is not None:
-            return False
-        if pygame.time.get_ticks() - self._opened_at_ms < delay_ms:
-            return False
-        self.start_close()
-        return True
-
-    def is_same_sequence(self, frame_names: tuple[str, str, str]) -> bool:
-        return self.frame_names == frame_names
-
-    def render_overlay(self):
-        cw, ch = self.screen.get_size()
-        ox = 0
-        oy = 0
-
-        frame = self._get_current_frame()
-        if frame.get_size() != (cw, ch):
-            frame = pygame.transform.smoothscale(frame, (cw, ch))
-        self.screen.blit(frame, (ox, oy))
-
-    def render(self):
-        self.render_overlay()
-
-    def _get_current_frame(self) -> pygame.Surface:
-        if self._closing_started_at_ms is not None:
-            return self._get_closing_frame()
-
-        elapsed_ms = max(0, pygame.time.get_ticks() - self._opened_at_ms)
-        frame_index = min(elapsed_ms // _MOCK_FRAME_DURATION_MS, len(self._frames) - 1)
-        return self._frames[frame_index]
-
-    def _get_closing_frame(self) -> pygame.Surface:
-        elapsed_ms = max(0, pygame.time.get_ticks() - self._closing_started_at_ms)
-        close_index = min(elapsed_ms // _MOCK_CLOSE_FRAME_DURATION_MS, len(self._frames) - 1)
-        frame_index = max(0, (len(self._frames) - 1) - close_index)
-        return self._frames[frame_index]
-
-    def _is_close_animation_finished(self) -> bool:
-        elapsed_ms = max(0, pygame.time.get_ticks() - self._closing_started_at_ms)
-        return elapsed_ms >= len(self._frames) * _MOCK_CLOSE_FRAME_DURATION_MS
-
-    def is_close_animation_finished(self) -> bool:
-        if self._closing_started_at_ms is None:
-            return False
-        return self._is_close_animation_finished()
 
 
 class SettingsFaderOverlay:
@@ -486,9 +396,13 @@ class SettingsFaderOverlay:
 class OptionImageOverlay:
     """1.png〜6.png を切り替えられる OPTION オーバーレイ。"""
 
-    def __init__(self, screen: pygame.Surface):
+    def __init__(self, screen: pygame.Surface, *, disabled_actions=()):
         self.screen = screen
         self.selected_number = _OPTION_MIN_NUMBER
+        # Number 5 is an unused position in the original six-button artwork.
+        self.disabled_numbers = {5} | {
+            number for number, action in _OPTION_ACTIONS.items() if action in disabled_actions
+        }
         self._opened_at_ms = pygame.time.get_ticks()
         self._closing_started_at_ms = None
         self._move_started_at_ms = None
@@ -538,9 +452,10 @@ class OptionImageOverlay:
 
     def _move_selection(self, amount: int):
         option_count = _OPTION_MAX_NUMBER - _OPTION_MIN_NUMBER + 1
-        self.selected_number = (
-            (self.selected_number - _OPTION_MIN_NUMBER + amount) % option_count
-        ) + _OPTION_MIN_NUMBER
+        index = (self.selected_number - _OPTION_MIN_NUMBER + amount) % option_count
+        while index + _OPTION_MIN_NUMBER in self.disabled_numbers:
+            index = (index + (1 if amount > 0 else -1)) % option_count
+        self.selected_number = index + _OPTION_MIN_NUMBER
 
     def move_selection(self, amount: int):
         """Update visual selection state at the modal controller's request."""
@@ -556,6 +471,8 @@ class OptionImageOverlay:
             return None
         if self.selected_number == 1:
             self.start_close()
+            return None
+        if self.selected_number in self.disabled_numbers:
             return None
         return _OPTION_ACTIONS.get(self.selected_number)
 

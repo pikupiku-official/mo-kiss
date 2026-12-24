@@ -22,20 +22,15 @@ def plain(line):
 
 
 def test_english_detection_uses_the_whole_visible_dialogue_not_markup():
-    assert english_only(base_characters('[seed id="日本語ID"]An English clue[/seed]'))
     assert english_only(base_characters('"Café, 1999!"'))
     assert not english_only(base_characters('日本語\nEnglish only on this row.'))
-    assert not english_only(base_characters('[seed id="ENGLISH_ID"]手掛かり[/seed]'))
     assert not english_only(base_characters('1999...'))
 
 
-def test_wrap_keeps_words_and_contractions_even_across_seed_boundaries():
-    text = 'One don\'t un[seed id="S"]believ[/seed]able finish.'
+def test_wrap_keeps_words_and_contractions():
+    text = 'One don\'t unbelievable finish.'
     layout = build_layout(text, 14, len)
     assert [plain(line) for line in layout.lines] == ["One don't", "unbelievable", "finish."]
-    seed = [g.source for line in layout.lines for g in line.glyphs if g.source.seed_id]
-    assert "".join(c.char for c in seed) == "believ"
-    assert all(c.seed_id == "S" for c in seed)
 
 
 def test_justification_uses_full_lines_and_preserves_explicit_paragraphs():
@@ -102,7 +97,6 @@ def renderer():
     pygame.init()
     screen = pygame.display.set_mode((1440, 1080))
     result = TextRenderer(screen)
-    result.seed_manager = type('Seeds', (), {'can_show': lambda self, seed: True})()
     manager = BacklogManager(screen)
     manager.set_text_renderer(result)
     result.set_backlog_manager(manager)
@@ -314,34 +308,6 @@ def test_backlog_preserves_justification_and_final_paragraph_line(renderer):
         assert row['layout_line'] is line
 
 
-def test_seed_hitbox_and_indicator_follow_real_english_glyph_coordinates(renderer):
-    text = 'Look for the [seed id="S"]blue envelope[/seed] on the table.'
-    renderer.set_dialogue(text)
-    renderer.skip_text()
-    renderer.render_paragraph()
-    layout = renderer._get_text_layout(text)
-    line = layout.lines[0]
-    seed_glyphs = [g for g in line.glyphs if g.source.seed_id == 'S']
-    assert len(renderer.seed_hit_rects) == 1
-    rect = renderer.seed_hit_rects[0]['rect']
-    assert rect.left == renderer.text_start_x + seed_glyphs[0].x
-    assert rect.right == renderer.text_start_x + seed_glyphs[-1].x + seed_glyphs[-1].width
-    assert renderer.seed_at(rect.center) == 'S'
-    assert renderer.get_advance_indicator_position()[0] == (
-        renderer.text_start_x + layout.lines[-1].width + 8)
-
-
-def test_only_revealed_seed_text_is_clickable(renderer):
-    text = 'Find the [seed id="S"]hidden envelope[/seed].'
-    renderer.set_dialogue(text)
-    glyphs = [g for g in renderer._get_text_layout(text).lines[0].glyphs if g.source.seed_id]
-    renderer.displayed_chars = glyphs[0].source.index
-    renderer.render_paragraph()
-    assert renderer.seed_hit_rects == []
-    renderer.displayed_chars += 1
-    renderer.render_paragraph()
-    assert len(renderer.seed_hit_rects) == 1
-    assert renderer.seed_hit_rects[0]['rect'].width == glyphs[0].width
 
 
 def test_layout_invalidates_after_grid_width_setting_changes(renderer):
@@ -352,28 +318,24 @@ def test_layout_invalidates_after_grid_width_setting_changes(renderer):
     assert len(second.lines) > len(first.lines)
 
 
-def test_scroll_uses_english_layout_and_only_latest_seeds_are_active(renderer):
-    renderer.set_dialogue('Old [seed id="OLD"]envelope[/seed].', 'A')
+def test_scroll_uses_english_layout(renderer):
+    renderer.set_dialogue('Old envelope.', 'A')
     renderer.skip_text()
-    renderer.set_dialogue('New [seed id="NEW"]letter[/seed].', 'B', should_scroll=True)
+    renderer.set_dialogue('New letter.', 'B', should_scroll=True)
     renderer.skip_text()
     renderer.render_scroll_text()
     assert renderer.scroll_manager.is_scroll_mode()
-    assert [item['seed_id'] for item in renderer.seed_hit_rects] == ['NEW']
     assert len(renderer.scroll_manager.get_scroll_lines()) == 2
 
 
-def test_mixed_ruby_and_seed_markup_still_draw_on_legacy_grid(renderer):
-    text = '{彼|かれ}は [seed id="S"]blue envelope[/seed] を見た。'
+def test_mixed_ruby_markup_still_draw_on_legacy_grid(renderer):
+    text = '{彼|かれ}は blue envelope を見た。'
     renderer.set_dialogue(text)
     renderer.skip_text()
     renderer.render_paragraph()
     layout = renderer._get_text_layout(text)
     assert not layout.english
     assert any('blue envelope' in line.markup for line in layout.lines)
-    assert renderer.seed_hit_rects
-    assert all(renderer.seed_at(item['rect'].center) == 'S'
-               for item in renderer.seed_hit_rects)
 
 
 def test_english_punctuation_uses_existing_delay_and_final_input_timing(renderer, monkeypatch):

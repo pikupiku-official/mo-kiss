@@ -4,7 +4,7 @@ import traceback
 
 import pygame
 
-from core.config import DEBUG, DIALOGUE_FPS, SEED_INPUT_CONFIG, get_configured_key
+from core.config import DEBUG, DIALOGUE_FPS, DEBUG_TOGGLE_KEY, get_configured_key
 from core.ui.debug_hud import get_debug_hud
 
 
@@ -15,7 +15,7 @@ class GameLoop:
         self.application = application
         self._dialogue_type = dialogue_type
 
-    def run(self) -> None:
+    def run(self) -> bool:
         while self.application.running:
             try:
                 self.run_frame()
@@ -23,28 +23,31 @@ class GameLoop:
                 print(f"❌ ゲームループエラー: {exc}")
                 if DEBUG:
                     traceback.print_exc()
-                break
+                return False
+        return True
 
     def run_frame(self) -> None:
         app = self.application
         events = app._gather_normalized_events()
+        if any(getattr(event, "type", None) == pygame.QUIT for event in events):
+            app.running = False
+            return
         self._handle_debug_shortcut(events)
-        self._handle_seed_list_shortcut(events)
 
         if getattr(app, "slot_screen", None):
             self._run_slot_frame(events)
         elif app.option_subsystem:
             self._run_option_frame(events)
         elif app.current_subsystem:
-            if self._run_mock_shortcut_frame(events):
+            if self._run_option_shortcut_frame(events):
                 return
             self._run_subsystem_frame(events)
 
         virtual_screen = getattr(app, "virtual_screen", None)
         if virtual_screen is not None:
             get_debug_hud().render(virtual_screen, app)
-        app._present_virtual_screen()
-        pygame.display.flip()
+        if app._present_virtual_screen() is not False:
+            pygame.display.flip()
         has_modal = app.option_subsystem or getattr(app, "slot_screen", None)
         dialogue = isinstance(app.current_subsystem, self._dialogue_type)
         app.clock.tick(DIALOGUE_FPS if dialogue else (60 if has_modal else 30))
@@ -53,16 +56,9 @@ class GameLoop:
         """F8 is global, except while an IME composition owns that key."""
         app = self.application
         subsystem = getattr(app, "current_subsystem", None)
-        game_state = getattr(subsystem, "game_state", {})
-        seed_input = (
-            game_state.get("seed_answer_overlay")
-            if isinstance(game_state, dict)
-            else None
-        )
-        composing = bool(seed_input and getattr(seed_input, "is_composing", False))
+        composing = False
         if (
-            not composing
-            and getattr(subsystem, "state", None)
+            getattr(subsystem, "state", None)
             == getattr(subsystem, "NAME_INPUT", None)
         ):
             composing = any(
@@ -76,49 +72,10 @@ class GameLoop:
                 not composing
                 and getattr(event, "type", None) == pygame.KEYDOWN
                 and getattr(event, "key", None)
-                == get_configured_key(SEED_INPUT_CONFIG['debug_toggle_key'])
+                == get_configured_key(DEBUG_TOGGLE_KEY)
                 and not getattr(event, "repeat", False)
             ):
                 get_debug_hud().toggle()
-                continue
-            remaining.append(event)
-        events[:] = remaining
-
-    def _handle_seed_list_shortcut(self, events) -> None:
-        """Route F9 before the legacy Dialogue event queue can consume it."""
-        app = self.application
-        subsystem = getattr(app, "current_subsystem", None)
-        game_state = getattr(subsystem, "game_state", None)
-        if not isinstance(game_state, dict):
-            return
-        seed_list = game_state.get("seed_list_overlay")
-        if seed_list is None:
-            return
-        seed_input = game_state.get("seed_answer_overlay")
-        composing = bool(seed_input and getattr(seed_input, "is_composing", False))
-        composing = composing or any(
-            getattr(event, "type", None) == pygame.TEXTEDITING
-            and bool(getattr(event, "text", ""))
-            for event in events
-        )
-        remaining = []
-        for event in events:
-            if (
-                not composing
-                and getattr(event, "type", None) == pygame.KEYDOWN
-                and getattr(event, "key", None)
-                == get_configured_key(SEED_INPUT_CONFIG["seed_list_key"])
-                and not getattr(event, "repeat", False)
-            ):
-                showing = seed_list.toggle()
-                backlog = game_state.get("backlog_manager")
-                if showing and backlog is not None and backlog.is_showing_backlog():
-                    backlog.toggle_backlog()
-                if seed_input is not None:
-                    if showing:
-                        seed_input.suspend()
-                    elif not game_state.get("seed_system_message"):
-                        seed_input.resume()
                 continue
             remaining.append(event)
         events[:] = remaining
@@ -138,7 +95,7 @@ class GameLoop:
 
     def _run_option_frame(self, events) -> None:
         app = self.application
-        app._poll_mock_overlay_shortcuts(events)
+        app._poll_option_shortcut(events)
         # OPTION pauses subsystem updates while its BGM keeps playing.
         result = app.option_subsystem.handle_events(events)
         if result:
@@ -156,9 +113,9 @@ class GameLoop:
         app.option_subsystem.render_overlay()
         app._render_option_notice()
 
-    def _run_mock_shortcut_frame(self, events) -> bool:
+    def _run_option_shortcut_frame(self, events) -> bool:
         app = self.application
-        if not app._poll_mock_overlay_shortcuts(events):
+        if not app._poll_option_shortcut(events):
             return False
         if app.current_subsystem:
             app.current_subsystem.render()
@@ -167,8 +124,8 @@ class GameLoop:
         virtual_screen = getattr(app, "virtual_screen", None)
         if virtual_screen is not None:
             get_debug_hud().render(virtual_screen, app)
-        app._present_virtual_screen()
-        pygame.display.flip()
+        if app._present_virtual_screen() is not False:
+            pygame.display.flip()
         app.clock.tick(60)
         return True
 

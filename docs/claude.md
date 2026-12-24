@@ -66,13 +66,6 @@ mo-kiss/
 │   ├── scenario_manager.py      # シナリオ管理
 │   ├── scroll_manager.py        # スクロール管理
 │   └── __init__.py
-├── map/                   # マップシステム
-│   ├── map.py
-│   ├── map_config.py      # マップ設定
-│   ├── map_events.py      # マップイベント
-│   └── __init__.py
-├── home/                  # ホーム画面
-│   └── home.py
 └── menu/                  # メニューシステム
     ├── main_menu.py
     ├── main_menu_config.py # メニュー設定
@@ -140,11 +133,11 @@ font_path = os.path.join(font_dir, "MPLUS1p-Regular.ttf")
 
 ### フォント使用箇所
 
-1. **home/home.py** - ホーム画面
+1. **core/ui/day_schedule.py** - 日付と予定の選択
 2. **dialogue/text_renderer.py** - 会話テキスト、日付表示
 3. **dialogue/choice_renderer.py** - 選択肢
 4. **dialogue/notification_manager.py** - 通知
-5. **map/map.py** - マップUI
+5. **dialogue/win95_dialogue.py** - 本編の会話表示
 6. **menu/main_menu.py** - メインメニュー
 7. **title_screen.py** - タイトル画面
 
@@ -155,25 +148,7 @@ font_path = os.path.join(font_dir, "MPLUS1p-Regular.ttf")
 - **スケール係数**: SCALE = SCREEN_HEIGHT / 1080
 
 ## ゲームシステム
-
-### 時間管理システム
-
-`core/services/time_manager.py` で管理:
-- 朝・昼・夕方・夜の4つの時間帯
-- イベントは時間帯によって発生条件が変わる
-
-### イベントシステム
-
-`events/events.csv` で管理:
-- 各イベントには発生条件（日付、時間帯、場所）がある
-- `event_unlock` で新しいイベントを解放
-
-### セーブシステム
-
-`core/services/save_manager.py` で管理:
-- 10個のセーブスロット
-- JSON形式で保存
-- 保存場所: `data/save/` ディレクトリ
+[進行・セーブ・起動方法](ARCHITECTURE.md) を参照。
 
 ## デバッグ
 

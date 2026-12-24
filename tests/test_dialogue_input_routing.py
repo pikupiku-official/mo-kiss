@@ -11,7 +11,6 @@ import pytest
 from core.ui.text_edit import TextEditBuffer
 from dialogue import controller2
 from dialogue.dialogue_subsystem import DialogueSubsystem
-from dialogue.seed_answer_overlay import SeedAnswerOverlay
 
 
 @pytest.fixture
@@ -30,46 +29,6 @@ def scene():
 
 def key(kind, value):
     return pygame.event.Event(kind, key=value, mod=0)
-
-
-def test_text_edit_and_submit_retain_event_order(scene, monkeypatch):
-    overlay = SeedAnswerOverlay.__new__(SeedAnswerOverlay)
-    overlay.editor = TextEditBuffer("", max_length=120)
-    overlay.suspended = False
-    overlay.last_verdict = None
-    scene.game_state["seed_answer_overlay"] = overlay
-    answers = []
-    monkeypatch.setattr(controller2, "_submit_seed_answer", lambda gs, text: answers.append(text))
-    for event in (
-        pygame.event.Event(pygame.TEXTINPUT, text="a"),
-        key(pygame.KEYDOWN, pygame.K_BACKSPACE),
-        pygame.event.Event(pygame.TEXTINPUT, text="b"),
-        key(pygame.KEYDOWN, pygame.K_RETURN),
-    ):
-        pygame.event.post(event)
-
-    assert scene.handle_events() is None
-    assert answers == ["b"]
-
-
-def test_ime_confirmation_enter_does_not_submit_the_answer(scene, monkeypatch):
-    overlay = SeedAnswerOverlay.__new__(SeedAnswerOverlay)
-    overlay.editor = TextEditBuffer("", max_length=120)
-    overlay.suspended = False
-    overlay.last_verdict = None
-    scene.game_state["seed_answer_overlay"] = overlay
-    answers = []
-    monkeypatch.setattr(controller2, "_submit_seed_answer", lambda gs, text: answers.append(text))
-    for event in (
-        pygame.event.Event(pygame.TEXTEDITING, text="ka", start=0, length=2),
-        key(pygame.KEYDOWN, pygame.K_RETURN),
-        pygame.event.Event(pygame.TEXTINPUT, text="a"),
-        pygame.event.Event(pygame.TEXTEDITING, text="", start=0, length=0),
-    ):
-        pygame.event.post(event)
-    assert scene.handle_events() is None
-    assert overlay.text == "a"
-    assert answers == []
 
 
 def test_ending_fade_drains_advances_and_keeps_escape_available(scene, monkeypatch):

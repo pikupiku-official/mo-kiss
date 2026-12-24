@@ -32,7 +32,7 @@ def test_editor_supports_navigation_selection_and_delete():
     assert editor.text == "bcdf"
 
 
-def test_editor_enforces_seed_limit_on_commit_and_paste(monkeypatch):
+def test_editor_enforces_length_limit_on_commit_and_paste(monkeypatch):
     editor = TextEditBuffer("1234", max_length=5)
     editor.handle_event(pygame.event.Event(pygame.TEXTINPUT, text="567"))
     assert editor.text == "12345"

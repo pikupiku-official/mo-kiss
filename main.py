@@ -7,9 +7,11 @@
 
 import warnings
 import os
+from pathlib import Path
 # 全ての警告を抑制してパフォーマンス向上
 warnings.filterwarnings("ignore")
 os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
+os.environ['SDL_IME_SHOW_UI'] = '1'
 
 import sys
 sys.path.append(os.path.dirname(__file__))
@@ -19,35 +21,51 @@ if hasattr(sys.stdout, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
+import pygame
+
+from core.path_utils import TITLE_IMAGE_PATH, get_current_state_dir, get_project_root
+from core.ui.startup_splash import StartupSplash
+
+
+def _open_startup_splash():
+    return StartupSplash(Path(get_project_root()) / TITLE_IMAGE_PATH)
+
+
+if __name__ == "__main__":
+    try:
+        _entry_splash = _open_startup_splash()
+    except (pygame.error, OSError) as exc:
+        print(f"起動スプラッシュを表示できません: {exc}", file=sys.stderr)
+        pygame.quit()
+        sys.exit(1)
+
 from core.config import *
 from menu.main_menu import MainMenu
 from menu.load_screen import LoadScreen, SaveSlotScreen
-from map.map import FieldMap
 from dialogue.dialogue_subsystem import DialogueSubsystem
+from dialogue.event_datetime import EventDateTime
 from core.ui.title_subsystem import TitleSubsystem
+from core.ui.day_schedule import DayScheduleScreen
+from core.ui.classic import CLASSIC_SIZE
+from core.flow.day_flow import DayFlow, DaySchedule
 from core.flow.event_progress import EventProgress
 from core.flow.game_flow import (
     GameFlowController,
-    Navigate,
-    Scene,
     StartDialogue,
 )
 from core.flow.session_flow import SessionFlow
-from core.ui.option_subsystem import (
-    MOCK_AWAIT_FRAMES,
-    OptionSubsystem,
-)
-from home.home import HomeModule
+from core.ui.option_subsystem import OptionSubsystem
 from core.services.save_manager import get_save_manager
+from core.services.settings_manager import get_settings_manager
 from core.ui.loading_screen import show_loading, hide_loading
 from core.flow.scene_manager import SceneManager
 from core.runtime.window_controller import WindowController
+from core.runtime.window_frame import GameWindowFrame
 from core.runtime.game_loop import GameLoop
-import pygame
 
 
 class GameApplication:
-    def __init__(self):
+    def __init__(self, *, day_schedule=None, startup_splash=None):
         """ゲームアプリケーションの初期化"""
         self.scene_manager = SceneManager(initial_mode="menu")
         self.screen = None  # 仮想画面
@@ -56,12 +74,12 @@ class GameApplication:
         self.clock = None
         self.running = True
         self.window_controller = None
+        self._startup_splash = startup_splash
+        self._startup_cancelled = False
 
         # 各モードのインスタンス
         self.main_menu = None
         self.load_screen = None
-        self.map_system = None
-        self.home_module = None
         self.option_subsystem = None
         self.slot_screen = None
         self._option_snapshot = None
@@ -69,16 +87,15 @@ class GameApplication:
         self._option_notice_until_ms = 0
 
         self.event_progress = EventProgress()
-        self.game_flow = GameFlowController(
-            self,
-            event_progress=self.event_progress,
-        )
+        if day_schedule is None:
+            events_dir = Path(get_project_root()) / "events"
+            day_schedule = DaySchedule.load(events_dir / "day_schedule.json", events_dir)
+        self.day_flow = DayFlow(day_schedule, self.event_progress)
+        self.game_flow = GameFlowController(self)
         self.session_flow = self._create_session_flow()
 
         # 現在実行中のイベント情報を保持
         self.current_event_id = None
-        # 通常イベントとは異なる、明示的な会話終了ルート（朝演出など）
-        self.dialogue_completion_result = None
 
         print("🎮 ビジュアルノベルゲーム起動中...")
 
@@ -122,9 +139,7 @@ class GameApplication:
     def _get_game_flow(self):
         flow = getattr(self, "game_flow", None)
         if flow is None:
-            event_progress = getattr(self, "event_progress", None) or EventProgress()
-            self.event_progress = event_progress
-            flow = GameFlowController(self, event_progress=event_progress)
+            flow = GameFlowController(self)
             self.game_flow = flow
         return flow
 
@@ -132,13 +147,22 @@ class GameApplication:
         return SessionFlow(
             self,
             save_manager_getter=lambda: get_save_manager(),
-            dialogue_factory=lambda event_file: DialogueSubsystem(
-                self.screen,
-                self.virtual_screen,
-                event_file,
-            ),
+            dialogue_factory=self._create_dialogue,
             dialogue_type=DialogueSubsystem,
         )
+
+    def _create_dialogue(self, event_file):
+        day_flow = getattr(self, "day_flow", None)
+        if day_flow is None or day_flow.state is None:
+            return DialogueSubsystem(self.screen, self.virtual_screen, event_file)
+        dialogue = DialogueSubsystem(
+            self.screen, self.virtual_screen, event_file,
+            story_flags_path=os.path.join(get_current_state_dir(), "story_flags.json"),
+        )
+        day = day_flow.state.date
+        clock = day_flow.schedule.clock_text(day_flow.state.current_event_id)
+        dialogue.game_state["text_renderer"].set_event_datetime(EventDateTime(day.year, day.month, day.day, clock))
+        return dialogue
 
     def _get_session_flow(self):
         flow = getattr(self, "session_flow", None)
@@ -172,48 +196,43 @@ class GameApplication:
                 self.window_surface,
                 self.virtual_screen,
             )
-        self.window_controller.present_virtual_screen()
+        presented = self.window_controller.present_virtual_screen()
         self.window_surface = self.window_controller.window_surface
+        return presented
 
     def initialize(self):
         """アプリケーションの初期化"""
         try:
-            # Pygameの初期化
             pygame.init()
             pygame.mixer.init()
 
-            # 実ウィンドウを作成
-            self.window_surface = init_game()  # config.pyのinit_game()を使用
-            # 仮想画面サーフェスを作成（1440x1080）
+            pixel_size = CLASSIC_SIZE
+            settings = get_settings_manager()
             self.virtual_screen = pygame.Surface((VIRTUAL_WIDTH, VIRTUAL_HEIGHT))
             self.screen = self.virtual_screen
-            self.window_controller = WindowController(
-                self.window_surface,
-                self.virtual_screen,
-            )
-            from core.services.settings_manager import get_settings_manager
-            self._set_fullscreen(get_settings_manager().get("fullscreen"))
-            print(f"✓ 仮想画面作成: {VIRTUAL_WIDTH}x{VIRTUAL_HEIGHT}")
-
             self.clock = pygame.time.Clock()
 
-            # ローディング画面表示
-            show_loading("ゲームを初期化中...", self.window_surface)
+            splash = self._startup_splash
+            if splash is None:
+                self._open_game_window(pixel_size, settings.get("fullscreen"))
+            elif not splash.progress("画像を読み込み中・・・"):
+                self._startup_cancelled = True
+                return False
 
-            # メインメニューの初期化
-            self.main_menu = MainMenu(
-                self.screen,
-                text_input_rect_transform=virtual_to_window_rect,
-            )
-
-            # ローディング画面を隠す
-            hide_loading()
-
-            # 初期サブシステムをタイトル画面に設定（フェーズ8）
+            self.main_menu = self._create_main_menu()
             self.current_subsystem = TitleSubsystem(self.screen)
-            self.current_mode = "title"
-            self.current_subsystem.on_enter()  # BGM再生等の初期化処理（①修正）
+            if splash is not None:
+                if not splash.wait_for_click():
+                    self._startup_cancelled = True
+                    return False
+                self._open_game_window(pixel_size, settings.get("fullscreen"))
+                self._startup_splash = None
 
+            self.current_mode = "title"
+            self.current_subsystem.on_enter()
+            self.current_subsystem.render()
+            if self._present_virtual_screen():
+                pygame.display.flip()
             print("✅ アプリケーション初期化完了")
             return True
             
@@ -221,12 +240,20 @@ class GameApplication:
             print(f"❌ アプリケーション初期化エラー: {e}")
             return False
 
-    def mark_current_event_as_completed(self):
-        """Compatibility delegate to the core event-progress service."""
-        event_progress = getattr(self, "event_progress", None) or EventProgress()
-        self.event_progress = event_progress
-        if event_progress.record_completion(self.current_event_id):
-            self.current_event_id = None
+    def _open_game_window(self, pixel_size, fullscreen):
+        if pixel_size is None:
+            self.window_surface = init_game()
+        elif pygame.display.get_driver() == "windows":
+            self.window_surface = init_game(
+                GameWindowFrame.outer_size(pixel_size), "モーキス",
+                window_flags=pygame.RESIZABLE | pygame.NOFRAME,
+            )
+        else:
+            self.window_surface = init_game(pixel_size, "モーキス")
+        if self._startup_splash is not None:
+            self._startup_splash.center_window()
+        self.window_controller = WindowController(self.window_surface, self.virtual_screen, pixel_size=pixel_size)
+        self._set_fullscreen(fullscreen)
 
     def show_option(self):
         """OPTIONモーダルSubsystemを表示（BGM継続）。"""
@@ -241,9 +268,11 @@ class GameApplication:
             finally:
                 if game_state is not None:
                     game_state.pop("hide_advance_indicator", None)
+            disabled_actions = []
+            if not self._can_manage_slots():
+                disabled_actions.extend(("save", "load"))
             self.option_subsystem = OptionSubsystem.image_option(
-                self.screen,
-                fullscreen_callback=self._set_fullscreen,
+                self.screen, fullscreen_callback=self._set_fullscreen, disabled_actions=disabled_actions,
             )
             print("[OPTION] オーバーレイ表示")
 
@@ -256,25 +285,10 @@ class GameApplication:
             )
             print("[SETTINGS] フェーダー設定表示")
 
-    def show_mock_option(self):
-        """モック用 OPTION アニメーションを表示"""
-        if self.option_subsystem is None:
-            self.option_subsystem = OptionSubsystem.image_option(
-                self.screen,
-                fullscreen_callback=self._set_fullscreen,
-            )
-            print("[OPTION] モックオーバーレイ表示")
-
     def _set_fullscreen(self, enabled: bool):
         if self.window_controller is not None:
             self.window_controller.set_fullscreen(enabled)
             self.window_surface = self.window_controller.window_surface
-
-    def show_mock_await(self):
-        """モック用 AWAIT アニメーションを表示"""
-        if self.option_subsystem is None:
-            self.option_subsystem = OptionSubsystem.await_sequence(self.screen)
-            print("[AWAIT] モックオーバーレイ表示")
 
     def hide_option(self):
         """OPTIONオーバーレイを閉じる"""
@@ -285,23 +299,19 @@ class GameApplication:
 
     def show_slot_screen(self, mode: str):
         """Open the reusable manual-slot selector above OPTION."""
+        if not self._can_manage_slots():
+            return
         self.slot_screen = SaveSlotScreen(
             self.screen,
             mode=mode,
             cancel_action="cancel_slot",
             save_callback=self._save_manual_slot if mode == "save" else None,
             load_callback=self._load_manual_slot if mode == "load" else None,
+            access_error=self._get_session_flow().slot_access_error,
         )
 
-    def _serialize_completion(self):
-        return SessionFlow.serialize_completion(self.dialogue_completion_result)
-
-    @staticmethod
-    def _deserialize_completion(data):
-        return SessionFlow.deserialize_completion(data)
-
-    def _build_resume_state(self, mode=None):
-        return self._get_session_flow().build_resume_state(mode)
+    def _can_manage_slots(self):
+        return self.day_flow.state is not None and self.current_mode in {"day_schedule", "dialogue"}
 
     def _save_manual_slot(self, slot_name: str) -> bool:
         return self._get_session_flow().save_manual_slot(
@@ -309,9 +319,8 @@ class GameApplication:
             thumbnail_surface=self._option_snapshot,
         )
 
-    @staticmethod
-    def _load_manual_slot(slot_name: str) -> bool:
-        return get_save_manager().load_game(slot_name)
+    def _load_manual_slot(self, slot_name: str) -> bool:
+        return self._get_session_flow().load_manual_slot(slot_name)
 
     def _handle_slot_result(self, result: str):
         if result == "cancel_slot":
@@ -359,24 +368,17 @@ class GameApplication:
         """Compatibility delegate to GameFlowController."""
         self._get_game_flow().resume_loaded_game()
 
-    def _poll_mock_overlay_shortcuts(self, events) -> bool:
-        """Compatibility delegate for the explicit F6/F7 modal shortcuts."""
+    def _poll_option_shortcut(self, events) -> bool:
         if self.option_subsystem is not None:
-            return self.option_subsystem.poll_mock_shortcuts(events)
-
-        shortcut_key = None
-        remaining_events = []
-        for event in events:
-            if event.type == pygame.KEYDOWN and event.key in (pygame.K_F6, pygame.K_F7):
-                shortcut_key = event.key
-                continue
-            remaining_events.append(event)
-        events[:] = remaining_events
-        if shortcut_key == pygame.K_F6:
-            self.show_mock_option()
-            return True
-        if shortcut_key == pygame.K_F7:
-            self.show_mock_await()
+            return self.option_subsystem.poll_option_shortcut(events)
+        keys = (pygame.K_F6, pygame.K_ESCAPE) if self.current_mode == "title" else (pygame.K_F6,)
+        subsystem = self.current_subsystem
+        fields = getattr(subsystem, "text_inputs", {}).values()
+        if any(field.is_composing for field in fields):
+            return False
+        if any(event.type == pygame.KEYDOWN and event.key in keys and not getattr(event, "repeat", False)
+               for event in events):
+            self.show_option()
             return True
         return False
 
@@ -390,116 +392,56 @@ class GameApplication:
 
     def switch_to_menu(self):
         """メインメニューモードに切り替え"""
+        self.day_flow.state = None
+        self.current_event_id = None
         if not self.main_menu:
-            self.main_menu = MainMenu(self.screen)
+            self.main_menu = self._create_main_menu()
         self.switch_to(self.main_menu, "menu")
+
+    def _create_main_menu(self):
+        return MainMenu(
+            self.screen, text_input_rect_transform=virtual_to_window_rect,
+        )
+
+    def switch_to_day_schedule(self, selection=None):
+        day_flow = self.day_flow
+        state = day_flow.state
+        options, has_required = day_flow.choices(state)
+        self.current_event_id = None
+        self.switch_to(DayScheduleScreen(
+            self.screen, state.date, options, has_required,
+            fixed=state.date in day_flow.schedule.fixed_days, selection=selection,
+        ), "day_schedule")
 
     def switch_to_load(self):
         """どの呼び出し元からも利用できるロード専用画面へ切り替える。"""
         if not self.load_screen:
-            self.load_screen = LoadScreen(self.screen)
+            self.load_screen = LoadScreen(
+                self.screen, access_error=self._get_session_flow().slot_access_error,
+                load_callback=self._load_manual_slot,
+            )
         self.switch_to(self.load_screen, "load")
-
-    def reload_game_systems(self):
-        """ゲームシステムを再初期化（ロード後に使用）"""
-        try:
-            show_loading("ゲームシステムを再初期化中...", self.window_surface)
-            
-            # マップシステムを再初期化
-            print("[RELOAD] マップシステムを再初期化中...")
-            self.map_system = None  # 既存のインスタンスを削除
-            
-            # 家モジュールも再初期化
-            print("[RELOAD] 家モジュールを再初期化中...")
-            self.home_module = None  # 既存のインスタンスを削除
-            
-            hide_loading()
-            print("[RELOAD] ゲームシステム再初期化完了")
-        except Exception as e:
-            hide_loading()
-            print(f"[RELOAD] ゲームシステム再初期化エラー: {e}")
-
-    def _reload_game_systems(self):
-        """Compatibility delegate for older callers."""
-        return self.reload_game_systems()
-    
-    def switch_to_map(self):
-        """マップモードに切り替え"""
-        if not self.map_system:
-            try:
-                show_loading("マップを読み込み中...", self.window_surface)
-                self.map_system = FieldMap(self.screen)
-                hide_loading()
-            except Exception as e:
-                print(f"❌ マップシステム初期化エラー: {e}")
-                hide_loading()
-                self.switch_to_menu()
-                return
-        self._get_session_flow().autosave("map", "saveslot_auto")
-        self.switch_to(self.map_system, "map")
-
-    def switch_to_home(self):
-        """家モジュールに切り替え"""
-        if not self.home_module:
-            try:
-                show_loading("家を読み込み中...", self.window_surface)
-                self.home_module = HomeModule(self.screen)
-                hide_loading()
-            except Exception as e:
-                print(f"❌ 家モジュール初期化エラー: {e}")
-                hide_loading()
-                self.switch_to_menu()
-                return
-        self._get_session_flow().autosave("home", "saveslot_auto")
-        self.switch_to(self.home_module, "home")
 
     def resume_loaded_state(self):
         """Compatibility delegate for restoring a loaded semantic snapshot."""
         self._get_session_flow().resume_loaded_state()
     
-    def start_morning_dialogue(self):
-        """Consume Home's explicit one-shot morning dialogue request."""
-        home_module = (
-            self.current_subsystem
-            if isinstance(self.current_subsystem, HomeModule)
-            else self.home_module
-        )
-        if home_module is not None:
-            request = home_module._ensure_morning_flow().take_dialogue_request()
-        else:
-            request = StartDialogue(
-                event_file=HomeModule.MORNING_DIALOGUE_FILE,
-                completion=Navigate(Scene.MAP),
-                display_loading=False,
-            )
-        self.start_dialogue(request)
-
-    def switch_to_morning_dialogue(self):
-        """Compatibility delegate for the isolated MorningFlow handoff."""
-        self.start_morning_dialogue()
-
     def start_dialogue(self, request: StartDialogue):
-        """Start a typed dialogue request, including explicit preloaded handoffs."""
+        """Load the next script in the confirmed order."""
         event_file = request.event_file
         print(f'💬 会話モードに切り替え: {event_file}')
-        self.dialogue_completion_result = request.completion
         if event_file:
             self.current_event_id = os.path.splitext(os.path.basename(event_file))[0]
-
-        if request.preloaded_subsystem is not None:
-            self.switch_to(request.preloaded_subsystem, "dialogue")
-            return
 
         try:
             if request.display_loading:
                 show_loading('イベントを読み込み中...', self.window_surface)
-            dialogue = DialogueSubsystem(self.screen, self.virtual_screen, event_file)
+            dialogue = self._create_dialogue(event_file)
             if request.display_loading:
                 hide_loading()
             self.switch_to(dialogue, 'dialogue')
         except Exception as e:
             print(f'❌ 会話モード初期化エラー: {e}')
-            self.dialogue_completion_result = None
             if request.display_loading:
                 hide_loading()
             self.switch_to_menu()
@@ -507,14 +449,12 @@ class GameApplication:
     def switch_to_dialogue(
         self,
         event_file=None,
-        completion_result=None,
         display_loading=True,
     ):
-        """Compatibility adapter from legacy arguments to StartDialogue."""
+        """Start a dialogue with optional loading feedback."""
         self.start_dialogue(
             StartDialogue(
                 event_file=event_file,
-                completion=completion_result,
                 display_loading=display_loading,
             )
         )
@@ -522,13 +462,16 @@ class GameApplication:
     def run(self):
         """初期化と終了処理の間のフレーム制御をGameLoopへ委譲する。"""
         if not self.initialize():
-            return False
+            pygame.quit()
+            return self._startup_cancelled
 
         print('🎯 メインゲームループ開始（タイトル → メインメニュー → ゲーム）')
-        GameLoop(self, dialogue_type=DialogueSubsystem).run()
-
-        self.cleanup()
-        return True
+        finished = GameLoop(self, dialogue_type=DialogueSubsystem).run()
+        if finished:
+            self.cleanup()
+        else:
+            pygame.quit()
+        return finished
 
     def cleanup(self):
         """終了処理"""
@@ -542,11 +485,28 @@ class GameApplication:
         pygame.quit()
         print("✅ アプリケーション終了")
 
-def main():
+def main(splash=None):
     """メイン関数"""
-    app = GameApplication()
+    project_root = Path(get_project_root())
+    events_dir = project_root / "events"
+    try:
+        if splash is None:
+            splash = _open_startup_splash()
+        if not splash.progress("設定を読み込み中・・・"):
+            pygame.quit()
+            return 0
+        get_settings_manager()
+        if not splash.progress("シナリオを読み込み中・・・"):
+            pygame.quit()
+            return 0
+        schedule = DaySchedule.load(events_dir / "day_schedule.json", events_dir)
+    except (pygame.error, OSError, TypeError, KeyError, ValueError) as exc:
+        print(f"ゲームを起動できません: {exc}", file=sys.stderr)
+        pygame.quit()
+        return 1
+    app = GameApplication(day_schedule=schedule, startup_splash=splash)
     success = app.run()
     return 0 if success else 1
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(_entry_splash))

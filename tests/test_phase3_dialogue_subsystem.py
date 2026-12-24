@@ -78,7 +78,7 @@ class TestDialogueSubsystemStructure:
         """DialogueSubsystem(screen, virtual_screen) がインスタンス化できる"""
         from dialogue.dialogue_subsystem import DialogueSubsystem
         screen, virtual_screen = pygame_surfaces
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         assert d is not None
 
     def test_screen_stored(self, ds):
@@ -168,7 +168,7 @@ class TestDialogueSubsystemCoordinates:
         config.OFFSET_Y = 0
         config.SCALE = 0.75
 
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         d.on_enter()
 
         assert config.OFFSET_X == 0, f"on_enter後 OFFSET_X={config.OFFSET_X} (期待: 0)"
@@ -185,7 +185,7 @@ class TestDialogueSubsystemCoordinates:
         config.OFFSET_Y = 30
         config.SCALE = 0.75
 
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         d.on_enter()
 
         assert d._saved_offset_x == 240, "元の OFFSET_X が退避されていない"
@@ -202,7 +202,7 @@ class TestDialogueSubsystemCoordinates:
         config.OFFSET_Y = 30
         config.SCALE = 0.75
 
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         d.on_enter()           # 0/0/1.0 にリセット・元値を退避
 
         # on_enter後は 0/0/1.0 になっている
@@ -218,7 +218,7 @@ class TestDialogueSubsystemCoordinates:
         """on_enter() を呼ばずに cleanup() しても例外が出ない（冪等性）"""
         from dialogue.dialogue_subsystem import DialogueSubsystem
         screen, virtual_screen = pygame_surfaces
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         d.cleanup()  # 例外なし
 
     def test_on_enter_cleanup_cycle_restores_config(self, pygame_surfaces):
@@ -231,7 +231,7 @@ class TestDialogueSubsystemCoordinates:
         orig_y = config.OFFSET_Y
         orig_scale = config.SCALE
 
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         d.on_enter()
         d.cleanup()
 
@@ -251,7 +251,7 @@ class TestDialogueSubsystemAudio:
         """cleanup() が bgm_manager.stop_bgm() を呼ぶ"""
         from dialogue.dialogue_subsystem import DialogueSubsystem
         screen, virtual_screen = pygame_surfaces
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
 
         with mock.patch.object(d.game_state['bgm_manager'], 'stop_bgm') as m:
             d.cleanup()
@@ -261,7 +261,7 @@ class TestDialogueSubsystemAudio:
         """cleanup() が se_manager.stop_all_se() を呼ぶ"""
         from dialogue.dialogue_subsystem import DialogueSubsystem
         screen, virtual_screen = pygame_surfaces
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
 
         with mock.patch.object(d.game_state['se_manager'], 'stop_all_se') as m:
             d.cleanup()
@@ -271,7 +271,7 @@ class TestDialogueSubsystemAudio:
         """bgm_manager が壊れていても cleanup() は例外を出さない"""
         from dialogue.dialogue_subsystem import DialogueSubsystem
         screen, virtual_screen = pygame_surfaces
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
 
         # bgm_manager を壊す
         d.game_state['bgm_manager'] = None
@@ -343,7 +343,7 @@ class TestDialogueSubsystemLifecycleIntegration:
         config.SCALE = 0.75
 
         # DialogueSubsystem に切り替え
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         d.on_enter()
 
         assert config.OFFSET_X == 0
@@ -369,7 +369,7 @@ class TestDialogueSubsystemLifecycleIntegration:
         """ks_finished=True のとき handle_events が 'dialogue_ended' を返す"""
         from dialogue.dialogue_subsystem import DialogueSubsystem
         screen, virtual_screen = pygame_surfaces
-        d = DialogueSubsystem(screen, virtual_screen)
+        d = DialogueSubsystem(screen, virtual_screen, event_file="events/E000.ks")
         d.game_state['ks_finished'] = True
 
         result = d.handle_events([])
@@ -391,15 +391,3 @@ class TestDialogueSubsystemRegression:
     def test_dialogue_controller2_still_importable(self):
         """dialogue.controller2 が引き続きインポートできる"""
         from dialogue.controller2 import handle_events  # noqa: F401
-
-    def test_main_py_does_not_import_dialogue_subsystem_yet(self):
-        """main.py はまだ DialogueSubsystem を使っていない（フェーズ4で対応）
-
-        フェーズ3 では DialogueSubsystem クラスを作るのみ。
-        main.py の switch_to_dialogue() はフェーズ4 で置き換える。
-        """
-        main_path = os.path.join(PROJECT_ROOT, 'main.py')
-        content = open(main_path, encoding='utf-8').read()
-        # このテストはフェーズ4実施前は通過、フェーズ4後は更新が必要
-        # → フェーズ4で DialogueSubsystem を使い始めたら削除してよい
-        pytest.skip("フェーズ4で main.py を更新したらこのテストは削除する")

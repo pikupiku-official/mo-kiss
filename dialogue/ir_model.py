@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional
 # IR data is represented as plain dicts for easy JSON serialization.
 
 STANDALONE_STEP_MARKER = ";@standalone-step"
+MONOLOGUE_SPEAKERS = frozenset(("ナレ", "独白"))
 
 ON_ADVANCE_BLOCK = "block"
 ON_ADVANCE_COMPLETE = "complete"
@@ -15,10 +16,13 @@ def make_text(
     body: str,
     scroll: bool = False,
     force_female: bool = False,
+    monologue: Optional[bool] = None,
 ) -> Dict[str, Any]:
     data = {"speaker": speaker, "body": body, "scroll": scroll}
     if force_female:
         data["force_female"] = True
+    if monologue is not None:
+        data["monologue"] = monologue
     return data
 
 

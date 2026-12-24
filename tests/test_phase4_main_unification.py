@@ -105,7 +105,7 @@ class TestSwitchToMethod:
 # ─────────────────────────────────────────────
 
 class TestSwitchToRouting:
-    """switch_to_menu/map/home/dialogue が switch_to() を経由するか"""
+    """switch_to_menu/day_schedule/load/dialogue が switch_to() を経由するか"""
 
     def test_switch_to_menu_uses_switch_to(self):
         """switch_to_menu() が self.switch_to() を呼ぶ"""
@@ -113,17 +113,7 @@ class TestSwitchToRouting:
         assert 'self.switch_to(' in src, \
             "switch_to_menu() が self.switch_to() を呼んでいない"
 
-    def test_switch_to_map_uses_switch_to(self):
-        """switch_to_map() が self.switch_to() を呼ぶ"""
-        src = _get_method_src('switch_to_map')
-        assert 'self.switch_to(' in src, \
-            "switch_to_map() が self.switch_to() を呼んでいない"
 
-    def test_switch_to_home_uses_switch_to(self):
-        """switch_to_home() が self.switch_to() を呼ぶ"""
-        src = _get_method_src('switch_to_home')
-        assert 'self.switch_to(' in src, \
-            "switch_to_home() が self.switch_to() を呼んでいない"
 
     def test_switch_to_dialogue_uses_switch_to(self):
         """switch_to_dialogue() が型付き開始要求へ変換する"""
@@ -131,11 +121,22 @@ class TestSwitchToRouting:
         assert 'self.start_dialogue(' in src
         assert 'StartDialogue(' in src
 
-    def test_switch_to_dialogue_uses_dialogue_subsystem(self):
+    def test_switch_to_dialogue_uses_dialogue_subsystem(self, monkeypatch):
         """start_dialogue() が DialogueSubsystem を生成する"""
-        src = _get_method_src('start_dialogue')
-        assert 'DialogueSubsystem' in src
-        assert 'self.switch_to(' in src
+        import main
+
+        app = main.GameApplication.__new__(main.GameApplication)
+        app.screen = object()
+        app.virtual_screen = object()
+        app.switch_to = mock.Mock()
+        dialogue = mock.Mock()
+        constructor = mock.Mock(return_value=dialogue)
+        monkeypatch.setattr(main, "DialogueSubsystem", constructor)
+
+        app.switch_to_dialogue("events/E001.ks", display_loading=False)
+
+        constructor.assert_called_once_with(app.screen, app.virtual_screen, "events/E001.ks")
+        app.switch_to.assert_called_once_with(dialogue, "dialogue")
 
 
 # ─────────────────────────────────────────────
@@ -151,17 +152,7 @@ class TestDuplicateCodeRemoved:
         assert 'stop_bgm()' not in src, \
             "switch_to_menu() にまだ stop_bgm() が残っている"
 
-    def test_switch_to_map_no_inline_stop_bgm(self):
-        """switch_to_map() に直接 stop_bgm() が書かれていない"""
-        src = _get_method_src('switch_to_map')
-        assert 'stop_bgm()' not in src, \
-            "switch_to_map() にまだ stop_bgm() が残っている"
 
-    def test_switch_to_home_no_inline_stop_bgm(self):
-        """switch_to_home() に直接 stop_bgm() が書かれていない"""
-        src = _get_method_src('switch_to_home')
-        assert 'stop_bgm()' not in src, \
-            "switch_to_home() にまだ stop_bgm() が残っている"
 
     def test_switch_to_dialogue_no_inline_stop_bgm(self):
         """switch_to_dialogue() に直接 stop_bgm() が書かれていない"""
@@ -171,7 +162,7 @@ class TestDuplicateCodeRemoved:
 
     def test_no_dialogue_game_state_dict_access_in_switch(self):
         """switch_to_*() 内で dialogue_game_state['bgm_manager'] に直接アクセスしていない"""
-        for method in ('switch_to_menu', 'switch_to_map', 'switch_to_home'):
+        for method in ('switch_to_menu', 'switch_to_day_schedule', 'switch_to_load'):
             src = _get_method_src(method)
             assert "dialogue_game_state['bgm_manager']" not in src, \
                 f"{method}() にまだ dialogue_game_state['bgm_manager'] が残っている"
@@ -189,19 +180,11 @@ class TestHandleTransition:
         assert 'def _handle_transition(' in MAIN_SRC, \
             "_handle_transition() が main.py に存在しない"
 
-    def test_handle_transition_routes_go_to_map(self):
-        """旧文字列の解釈をmain.pyで行わない"""
-        src = _get_method_src('_handle_transition')
-        assert '_get_game_flow' in src
-        assert '.handle(result)' in src
 
     def test_handle_transition_routes_go_to_menu(self):
         from core.flow.game_flow import Navigate, Scene, normalize_flow_request
         assert normalize_flow_request('go_to_menu') == Navigate(Scene.MENU)
 
-    def test_handle_transition_routes_go_to_home(self):
-        from core.flow.game_flow import Navigate, Scene, normalize_flow_request
-        assert normalize_flow_request('go_to_home') == Navigate(Scene.HOME)
 
     def test_handle_transition_routes_dialogue_ended(self):
         from core.flow.game_flow import DialogueEnded, normalize_flow_request
@@ -285,8 +268,8 @@ class TestSwitchToBehavior:
             def cleanup(self): pass
             def on_enter(self): pass
 
-        app.switch_to(_Sub(), 'map')
-        assert app.current_mode == 'map'
+        app.switch_to(_Sub(), 'day_schedule')
+        assert app.current_mode == 'day_schedule'
 
     def test_real_gameapp_has_switch_to(self):
         """実際の GameApplication クラスに switch_to() メソッドが存在する"""
@@ -337,7 +320,7 @@ class TestMainLoopUnification:
     def test_no_mode_string_comparison_in_run(self):
         """GameLoop 内に current_mode == 'dialogue' 等の分岐がない"""
         src = self._loop_src()
-        for mode in ('"dialogue"', '"map"', '"menu"', '"home"'):
+        for mode in ('"dialogue"', '"day_schedule"', '"menu"', '"load"'):
             assert f'current_mode == {mode}' not in src, \
                 f"GameLoop に current_mode == {mode} の分岐が残っている"
 
@@ -354,39 +337,18 @@ class TestPhase4Regression:
         assert 'DialogueSubsystem' in MAIN_SRC, \
             "main.py が DialogueSubsystem をインポートしていない"
 
-    def test_main_py_imports_fieldmap(self):
-        """main.py が FieldMap をインポートしている（フェーズ2で確認済みの継続確認）"""
-        assert 'FieldMap' in MAIN_SRC
 
     def test_switch_to_menu_still_exists(self):
         """switch_to_menu() が残っている（後方互換）"""
         assert 'def switch_to_menu(' in MAIN_SRC
 
-    def test_switch_to_map_still_exists(self):
-        """switch_to_map() が残っている"""
-        assert 'def switch_to_map(' in MAIN_SRC
 
-    def test_switch_to_home_still_exists(self):
-        """switch_to_home() が残っている"""
-        assert 'def switch_to_home(' in MAIN_SRC
 
     def test_switch_to_dialogue_still_exists(self):
         """switch_to_dialogue() が残っている"""
         assert 'def switch_to_dialogue(' in MAIN_SRC
 
-    def test_phase1_tests_still_pass(self):
-        """フェーズ1 のテストが引き続き通過する（import チェックのみ）"""
-        from menu.main_menu import MainMenu
-        from home.home import HomeModule
-        from core.runtime.subsystem_base import SubsystemBase
-        assert issubclass(MainMenu, SubsystemBase)
-        assert issubclass(HomeModule, SubsystemBase)
 
-    def test_phase2_tests_still_pass(self):
-        """フェーズ2 のテストが引き続き通過する（import チェックのみ）"""
-        from map.map import FieldMap
-        from core.runtime.subsystem_base import SubsystemBase
-        assert issubclass(FieldMap, SubsystemBase)
 
     def test_phase3_tests_still_pass(self):
         """フェーズ3 のテストが引き続き通過する（import チェックのみ）"""

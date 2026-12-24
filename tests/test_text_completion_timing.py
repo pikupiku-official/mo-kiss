@@ -137,7 +137,6 @@ def test_skip_displays_the_next_paragraph_before_its_first_render(monkeypatch):
     from types import SimpleNamespace
     renderer = _renderer("前の段落")
     renderer.name_manager = SimpleNamespace(substitute_variables=lambda value: value or "")
-    renderer.seed_manager = None
     renderer.backlog_manager = None
     renderer.scroll_manager = ScrollManager()
     renderer.skip_mode = True

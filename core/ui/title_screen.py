@@ -1,7 +1,7 @@
 ﻿import pygame
 import os
 from core.config import *
-from core.path_utils import get_font_path
+from core.path_utils import get_font_path, get_project_root
 
 class TitleScreen:
     """タイトル画面クラス"""
@@ -54,10 +54,11 @@ class TitleScreen:
     
     def load_title_image(self):
         """タイトル背景画像を読み込む"""
+        title_path = os.path.join(get_project_root(), TITLE_IMAGE_PATH)
         try:
-            if os.path.exists(TITLE_IMAGE_PATH):
+            if os.path.exists(title_path):
                 # 画像を読み込んで4:3コンテンツサイズにスケーリング
-                original_image = pygame.image.load(TITLE_IMAGE_PATH)
+                original_image = pygame.image.load(title_path)
                 # CONTENT_WIDTH/HEIGHTは4:3のコンテンツサイズ（正確な値）
                 from core.config import CONTENT_WIDTH, CONTENT_HEIGHT
                 content_size = (CONTENT_WIDTH, CONTENT_HEIGHT)

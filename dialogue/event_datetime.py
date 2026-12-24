@@ -8,6 +8,7 @@ import os
 import re
 from dataclasses import dataclass
 
+from core.event_metadata import EventMetadata
 from core.path_utils import get_project_root
 
 
@@ -71,7 +72,12 @@ def load_event_datetime(
     with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
         for row in csv.DictReader(handle):
             if row.get("イベントID") == event_id:
-                return parse_event_datetime(row.get(EVENT_DATETIME_HEADER) or "")
+                if "イベント開始日" not in row:
+                    return parse_event_datetime(row.get(EVENT_DATETIME_HEADER) or "")
+                event = EventMetadata.from_row(row)
+                if event.start is None:
+                    return None
+                return EventDateTime(event.start.year, event.start.month, event.start.day, event.clock_text)
     return None
 
 

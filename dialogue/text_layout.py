@@ -9,7 +9,7 @@ import re
 import unicodedata
 from typing import Callable
 
-from .inline_markup import PlainChar, RubySpan, BotenSpan, SeedSpan, parse_inline_markup
+from .inline_markup import PlainChar, RubySpan, BotenSpan, parse_inline_markup
 
 
 def is_latin_letter(char: str) -> bool:
@@ -20,8 +20,6 @@ def is_latin_letter(char: str) -> bool:
 class BaseChar:
     char: str
     index: int
-    seed_id: str | None = None
-    seed_highlight: bool = False
     ruby: str | None = None
     group: int | None = None
     boten: bool = False
@@ -69,8 +67,6 @@ def base_characters(text: str) -> tuple[BaseChar, ...]:
         for char in token.base:
             result.append(BaseChar(
                 char, len(result),
-                seed_id=token.seed_id if isinstance(token, SeedSpan) else None,
-                seed_highlight=isinstance(token, SeedSpan),
                 ruby=token.ruby if isinstance(token, RubySpan) else None,
                 group=group if isinstance(token, (RubySpan, BotenSpan)) else None,
                 boten=isinstance(token, BotenSpan),
@@ -83,7 +79,7 @@ def contains_latin(text: str) -> bool:
 
 
 def english_only(chars: tuple[BaseChar, ...]) -> bool:
-    # Inspect visible text, not seed IDs or ruby readings. Punctuation and
+    # Inspect visible text, not ruby readings. Punctuation and
     # numerals do not turn an English dialogue into a mixed-script dialogue.
     return any(is_latin_letter(c.char) for c in chars) and all(
         not c.char.isalpha() or is_latin_letter(c.char) for c in chars
@@ -99,7 +95,7 @@ def _word_char(char: str) -> bool:
     return is_latin_letter(char) or char.isdecimal() or unicodedata.category(char).startswith("M")
 
 
-def _units(chars: list[BaseChar]) -> list[list[BaseChar]]:
+def _units(chars: list[BaseChar], *, classic=False) -> list[list[BaseChar]]:
     units: list[list[BaseChar]] = []
     for i, char in enumerate(chars):
         join = False
@@ -118,6 +114,8 @@ def _units(chars: list[BaseChar]) -> list[list[BaseChar]]:
             join |= (prev.char == "." and _word_char(char.char)
                      and i >= 2 and _word_char(chars[i - 2].char))
             join |= char.char in _CLOSERS and not prev.char.isspace()
+            if classic:
+                join |= char.char in "っゃゅょぁぃぅぇぉッャュョァィゥェォー…" and not prev.char.isspace()
             join |= prev.char in _OPENERS
             join |= char.char.isspace() and prev.char.isspace()
         if join:
@@ -136,28 +134,18 @@ def _markup(chars: list[BaseChar]) -> str:
         if first.group is not None:
             while j < len(chars) and chars[j].group == first.group:
                 j += 1
-        elif first.seed_highlight:
-            while (j < len(chars) and chars[j].seed_highlight
-                   and chars[j].seed_id == first.seed_id):
-                j += 1
         content = "".join(c.char for c in chars[i:j])
         if first.ruby is not None:
             content = "{" + content + "|" + first.ruby + "}"
         elif first.boten:
             content = "{boten:" + content + "}"
-        elif first.seed_highlight:
-            seed_open = (
-                f'[seed id="{first.seed_id}"]'
-                if first.seed_id is not None else '[seed]'
-            )
-            content = f'{seed_open}{content}[/seed]'
         result.append(content)
         i = j
     return "".join(result)
 
 
 def build_layout(text: str, max_width: int, measure: Callable[[str], int],
-                 *, english: bool | None = None) -> TextLayout:
+                 *, english: bool | None = None, classic=False) -> TextLayout:
     """Greedy word wrap, then justify only non-final English paragraph rows.
 
     Explicit newlines end paragraphs. An unbreakable word wider than the
@@ -184,7 +172,7 @@ def build_layout(text: str, max_width: int, measure: Callable[[str], int],
         rows: list[list[BaseChar]] = []
         row: list[BaseChar] = []
         pending_space: list[BaseChar] = []
-        for unit in _units(paragraph):
+        for unit in _units(paragraph, classic=classic):
             if all(c.char.isspace() for c in unit):
                 pending_space.extend(unit)
                 continue
@@ -211,6 +199,16 @@ def build_layout(text: str, max_width: int, measure: Callable[[str], int],
         # timing, but do not push the prompt or alignment past the box edge.
         if row or not rows:
             rows.append(row)
+
+        # Avoid leaving a tiny fragment such as 「し。」 on its own line.
+        if classic and len(rows) == 2 and len(rows[1]) <= 4:
+            for n in range(len(rows[0]) - 1, 9, -1):
+                prev = rows[0][n - 1]
+                if prev.char in "。、" and prev.group is None:
+                    tail = rows[0][n:] + rows[1]
+                    if measure("".join(c.char for c in tail)) <= max_width:
+                        rows = [rows[0][:n], tail]
+                    break
 
         for row_index, row in enumerate(rows):
             last = row_index == len(rows) - 1

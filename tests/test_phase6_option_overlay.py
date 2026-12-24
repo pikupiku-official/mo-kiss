@@ -47,7 +47,7 @@ def pygame_screen():
 @pytest.fixture(scope="session")
 def option(pygame_screen):
     from core.ui.option_overlay import OptionOverlay
-    return OptionOverlay(pygame_screen, parent_mode="map")
+    return OptionOverlay(pygame_screen, parent_mode="day_schedule")
 
 
 # ─────────────────────────────────────────────
@@ -63,15 +63,7 @@ class TestOptionOverlayStructure:
         from core.ui.option_overlay import OptionOverlay
         assert OptionOverlay is not None
 
-    def test_instantiable_map_mode(self, pygame_screen):
-        from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="map")
-        assert o is not None
 
-    def test_instantiable_home_mode(self, pygame_screen):
-        from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="home")
-        assert o is not None
 
     def test_instantiable_dialogue_mode(self, pygame_screen):
         from core.ui.option_overlay import OptionOverlay
@@ -80,7 +72,7 @@ class TestOptionOverlayStructure:
 
     def test_screen_stored(self, pygame_screen):
         from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="map")
+        o = OptionOverlay(pygame_screen, parent_mode="day_schedule")
         assert o.screen is pygame_screen
 
     def test_parent_mode_stored(self, pygame_screen):
@@ -103,7 +95,7 @@ class TestOptionOverlayEvents:
         """ESC で 'resume' を返す"""
         import pygame
         from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="map")
+        o = OptionOverlay(pygame_screen, parent_mode="day_schedule")
         event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, unicode='', scancode=0)
         result = o.handle_events([event])
         assert result == "resume"
@@ -111,20 +103,20 @@ class TestOptionOverlayEvents:
     def test_resume_action_returns_resume(self, pygame_screen):
         """resume() メソッドが 'resume' を返す"""
         from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="map")
+        o = OptionOverlay(pygame_screen, parent_mode="day_schedule")
         assert o.resume() == "resume"
 
     def test_go_to_menu_action(self, pygame_screen):
         """go_to_menu() が 'go_to_menu' を返す"""
         from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="map")
+        o = OptionOverlay(pygame_screen, parent_mode="day_schedule")
         assert o.go_to_menu() == "go_to_menu"
 
     def test_quit_event(self, pygame_screen):
         """QUIT イベントで 'quit' を返す"""
         import pygame
         from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="map")
+        o = OptionOverlay(pygame_screen, parent_mode="day_schedule")
         event = pygame.event.Event(pygame.QUIT)
         result = o.handle_events([event])
         assert result == "quit"
@@ -136,23 +128,12 @@ class TestOptionOverlayEvents:
 
 class TestOptionOverlaySaveVisibility:
 
-    def test_save_available_in_map_mode(self, pygame_screen):
-        """MAP モードではセーブボタンが有効"""
-        from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="map")
-        assert o.save_enabled is True
 
-    def test_save_available_in_home_mode(self, pygame_screen):
-        """HOME モードではセーブボタンが有効"""
-        from core.ui.option_overlay import OptionOverlay
-        o = OptionOverlay(pygame_screen, parent_mode="home")
-        assert o.save_enabled is True
 
-    def test_save_disabled_in_dialogue_mode(self, pygame_screen):
-        """DIALOGUE モードではセーブボタンが無効（設計書準拠）"""
+    def test_save_enabled_in_dialogue_mode(self, pygame_screen):
         from core.ui.option_overlay import OptionOverlay
         o = OptionOverlay(pygame_screen, parent_mode="dialogue")
-        assert o.save_enabled is False
+        assert o.save_enabled is True
 
     def test_save_disabled_in_menu_mode(self, pygame_screen):
         """MENU モードではセーブボタンが無効"""
@@ -175,25 +156,6 @@ class TestOptionOverlayRender:
         """render() も呼べる（SubsystemBase 互換のため）"""
         if hasattr(option, 'render'):
             option.render()
-
-
-class TestMockOptionOverlay:
-
-    def test_mock_overlay_instantiable(self, pygame_screen):
-        from core.ui.option_overlay import MockOptionOverlay
-        overlay = MockOptionOverlay(pygame_screen, ("UI_option01.png", "UI_option02.png", "UI_option03.png"))
-        assert overlay is not None
-
-    def test_mock_overlay_start_close(self, pygame_screen):
-        from core.ui.option_overlay import MockOptionOverlay
-        overlay = MockOptionOverlay(pygame_screen, ("UI_option01.png", "UI_option02.png", "UI_option03.png"))
-        overlay.start_close()
-        assert overlay._closing_started_at_ms is not None
-
-    def test_mock_overlay_render_callable(self, pygame_screen):
-        from core.ui.option_overlay import MockOptionOverlay
-        overlay = MockOptionOverlay(pygame_screen, ("UI_option01.png", "UI_option02.png", "UI_option03.png"))
-        overlay.render_overlay()
 
 
 class TestOptionImageOverlay:
@@ -247,7 +209,7 @@ class TestOptionImageOverlay:
             (pygame.K_RIGHT, 2),
             (pygame.K_DOWN, 3),
             (pygame.K_LEFT, 6),
-            (pygame.K_UP, 5),
+            (pygame.K_UP, 4),
         ],
     )
     def test_direction_keys_move_from_one_with_wrap(self, overlay, key, expected):
@@ -276,7 +238,6 @@ class TestOptionImageOverlay:
             (2, "go_to_menu"),
             (3, "save"),
             (4, "load"),
-            (5, "return_to_morning"),
         ],
     )
     def test_enter_activates_selected_option_immediately(
@@ -382,22 +343,14 @@ class TestGameApplicationOverlay:
         """main.py に hide_option() メソッドがある"""
         assert 'def hide_option(' in MAIN_SRC
 
-    def test_mock_option_shortcut_exists(self):
-        """main.py に F6/F7 モック表示のショートカットがある"""
-        assert 'pygame.K_F6' in MAIN_SRC
-        assert 'pygame.K_F7' in MAIN_SRC
-        assert 'def show_mock_option(' in MAIN_SRC
-        assert 'def show_mock_await(' in MAIN_SRC
 
     def test_f6_option_uses_numbered_image_overlay(self, pygame_screen):
         from core.ui.option_overlay import OptionImageOverlay
         from main import GameApplication
-        app = GameApplication.__new__(GameApplication)
+
+        app = GameApplication()
         app.screen = pygame_screen
-        app.current_overlay = None
-
-        app.show_mock_option()
-
+        assert app._poll_option_shortcut([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F6)])
         assert isinstance(app.current_overlay, OptionImageOverlay)
         assert app.current_overlay.selected_number == 1
 
@@ -427,30 +380,6 @@ class TestGameApplicationOverlay:
         app.show_slot_screen.assert_called_once_with("load")
         assert app.current_overlay is not None
 
-    def test_option_return_to_morning_keeps_date_and_switches_to_map(self, monkeypatch):
-        from core.flow.game_flow import GameFlowController
-        from main import GameApplication
-        time_manager = types.SimpleNamespace(
-            current_period="night",
-            time_periods=["morning", "day", "after_school", "night"],
-            save_time_state=mock.Mock(),
-        )
-        app = GameApplication.__new__(GameApplication)
-        app.current_overlay = object()
-        app.reload_game_systems = mock.Mock()
-        app.switch_to_map = mock.Mock()
-        app.game_flow = GameFlowController(
-            app,
-            time_manager_getter=lambda: time_manager,
-        )
-
-        app._handle_overlay_result("return_to_morning")
-
-        assert time_manager.current_period == "morning"
-        time_manager.save_time_state.assert_called_once_with()
-        assert app.current_overlay is None
-        app.reload_game_systems.assert_called_once_with()
-        app.switch_to_map.assert_called_once_with()
 
     def test_save_manager_tracks_player_and_dialogue_state_separately(self, tmp_path):
         from core.services.save_manager import SaveManager
@@ -485,7 +414,7 @@ class TestGameApplicationOverlay:
         app = types.SimpleNamespace(
             current_subsystem=None,
             current_overlay=None,
-            current_mode="map",
+            current_mode="day_schedule",
             running=True,
         )
 
@@ -540,7 +469,7 @@ class TestOptionOverlayBGMContinuity:
 
         from core.ui.option_overlay import OptionOverlay
         # オーバーレイを生成しても current.cleanup() は呼ばれない
-        _ = OptionOverlay(pygame_screen, parent_mode="map")
+        _ = OptionOverlay(pygame_screen, parent_mode="day_schedule")
         assert not cleanup_called, "OPTION 表示時に cleanup() が呼ばれた"
 
 
@@ -550,17 +479,7 @@ class TestOptionOverlayBGMContinuity:
 
 class TestPhase6Regression:
 
-    def test_phase1_still_passes(self):
-        from core.runtime.subsystem_base import SubsystemBase
-        from menu.main_menu import MainMenu
-        from home.home import HomeModule
-        assert issubclass(MainMenu, SubsystemBase)
-        assert issubclass(HomeModule, SubsystemBase)
 
-    def test_phase2_still_passes(self):
-        from map.map import FieldMap
-        from core.runtime.subsystem_base import SubsystemBase
-        assert issubclass(FieldMap, SubsystemBase)
 
     def test_phase3_still_passes(self):
         from dialogue.dialogue_subsystem import DialogueSubsystem

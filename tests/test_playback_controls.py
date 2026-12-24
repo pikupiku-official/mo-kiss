@@ -41,7 +41,6 @@ def test_keyboard_toggles_work_during_a_blocking_fade(key, mode, expected):
 
 def test_mouse_can_stop_skip_during_a_blocking_fade(monkeypatch):
     gs = state()
-    gs["text_renderer"].seed_at = lambda pos: None
     monkeypatch.setattr(controller2, "get_ui_button_positions", lambda screen: {"auto": (0, 0), "skip": (100, 0)})
     controller2.handle_mouse_click(gs, (105, 5), None)
     assert gs["text_renderer"].skip_mode is False

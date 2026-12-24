@@ -1058,7 +1058,7 @@ def test_chara_editor_uses_dropdowns_and_scrollable_action_editor():
     assert dialog.action_editor_scroll.widgetResizable()
 
 
-def test_chara_shift_can_explicitly_clear_an_existing_effect():
+def test_chara_shift_can_explicitly_clear_an_existing_effect(monkeypatch):
     steps = [{"step_index": 0}]
     action = 'chara_shift name="A" effect="MMK_E00_01" fade="0.15"'
     dialog = StepEditorDialog(
@@ -1080,6 +1080,7 @@ def test_chara_shift_can_explicitly_clear_an_existing_effect():
     tag, params = dialog._parse_action(dialog.get_actions()[0])
     assert tag == "chara_shift"
     assert dict(params)["effect"] == ""
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Discard)
     dialog.reject()
 
 

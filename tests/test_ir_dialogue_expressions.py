@@ -29,8 +29,8 @@ def test_dialogue_only_speakers_do_not_emit_character_actions():
     assert character_actions(ir) == []
 
 
-@pytest.mark.parametrize('filename', ['GD004.ks', 'GD005.ks', 'GD006.ks'])
-def test_gd_character_actions_only_target_explicitly_shown_characters(filename):
+@pytest.mark.parametrize('filename', ['E004.ks', 'E005.ks', 'E006.ks'])
+def test_story_character_actions_only_target_explicitly_shown_characters(filename):
     ir = build_ir((ROOT / 'events' / filename).read_text(encoding='utf-8'))
     shown = set()
     for action in character_actions(ir):

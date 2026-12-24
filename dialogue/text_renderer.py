@@ -8,7 +8,7 @@ from .font_effects import render_text_with_effects
 from .historical_weather import get_historical_weather
 from .inline_markup import (
     parse_inline_markup, has_inline_markup, wrap_markup_text,
-    PlainChar, RubySpan, BotenSpan, SeedSpan,
+    PlainChar, RubySpan, BotenSpan,
     build_display_string, total_base_chars, get_logical_char,
 )
 import os
@@ -85,6 +85,12 @@ def _blit_ruby_justified(surface, ruby_text: str, render_fn, grid_x: int, span_w
         rx += s.get_width() + gap
 
 class TextRenderer:
+    win95 = None
+
+    def enable_win95(self):
+        from .win95_dialogue import Win95Dialogue
+        self.win95 = Win95Dialogue()
+
     def __init__(self, screen, debug=False):
         self.screen = screen
         self.debug = debug
@@ -124,7 +130,7 @@ class TextRenderer:
             self.date_font = pygame.font.SysFont("msgothic", self.date_font_size)
         self.date_color = DATE_TEXT_COLOR
         self.date_position = scale_pos(DATE_DISPLAY_X, DATE_DISPLAY_Y)
-        # events.csvの「イベント日時」。Noneの場合は通常のゲーム内日時を使う。
+        # イベントの表示日と時刻。Noneの場合は通常のゲーム内日時を使う。
         self.event_datetime = None
         self.weather_font_size = WEATHER_FONT_SIZE
         try:
@@ -160,11 +166,6 @@ class TextRenderer:
         self.current_force_female = False
         self._current_tokens = []       # parse_inline_markup 済みトークン
         self._total_base_chars = 0      # 論理ベース文字数の上限
-        self.seed_manager = None
-        self.seed_event_id = None
-        self.seed_annotations = {}
-        self.seed_hit_rects = []
-        self.hovered_seed_id = None
 
         self.displayed_chars = 0        # 論理ベース文字数カウンタ
         self.last_char_time = 0
@@ -232,7 +233,7 @@ class TextRenderer:
                                   * stretch_factor))
                 # Add tracking only between characters. Isolated glyph widths
                 # still describe the processed body, keeping the final edge,
-                # seed hitboxes and advance marker on the same coordinates.
+                # the advance marker on the same coordinates.
                 return width + max(0, len(value) - 1) * char_spacing
         else:
             measure = lambda value: len(value) * grid_width
@@ -260,7 +261,7 @@ class TextRenderer:
         """Reveal characters at their final coordinates, without rewrapping."""
         count = line.end if visible_chars is None else visible_chars
         if not line.english:
-            # Preserve the existing font, grid, ruby/boten and seed drawing.
+            # Preserve the existing font, grid, ruby and boten drawing.
             tokens = parse_inline_markup(line.markup)
             visible = build_display_string(tokens, max(0, count - line.start))
             return self._render_stable_text_line(visible, color)
@@ -280,15 +281,7 @@ class TextRenderer:
             char = glyph.source
             if char.index >= count:
                 continue
-            seed_enabled = char.seed_highlight and (
-                char.seed_id is None or self._seed_enabled(char.seed_id)
-            )
             glyph_color = color
-            if seed_enabled:
-                hovered = char.seed_id is not None and char.seed_id == self.hovered_seed_id
-                glyph_color = (
-                    SEED_TEXT_HOVER_COLOR if hovered else SEED_TEXT_COLOR
-                )
             if not char.char.isspace():
                 outline, body, border = self._render_outline_layers(
                     font, char.char, glyph_color, source_padding=source_padding)
@@ -296,10 +289,6 @@ class TextRenderer:
                 y = margin + self.ruby_h + baseline_offset - source_padding
                 surface.blit(outline, (x, y))
                 foreground.blit(body, (x + border, y + border))
-            if seed_enabled:
-                y = self.ruby_h + baseline_offset + font.get_height() - 2
-                pygame.draw.line(foreground, glyph_color, (margin + glyph.x, margin + y),
-                                 (margin + glyph.x + max(1, glyph.width) - 1, margin + y), 2)
             if char.boten:
                 dot = self.pygame_fonts["ruby"].render("·", True, color)
                 foreground.blit(dot, (margin + glyph.x + (glyph.width - dot.get_width()) // 2,
@@ -321,71 +310,6 @@ class TextRenderer:
                     lambda ch: self.pygame_fonts["ruby"].render(ch, True, color),
                     x, span_width, y=margin)
         return surface
-
-    def _record_layout_seed_hit_rects(self, line, count, pos_x, base_y):
-        """Use the exact glyph positions used to draw the visible seed text."""
-        groups = []
-        for glyph in line.glyphs:
-            char = glyph.source
-            if char.index >= count or not char.seed_id or not self._seed_enabled(char.seed_id):
-                continue
-            if (groups and groups[-1][-1].source.seed_id == char.seed_id
-                    and groups[-1][-1].source.index + 1 == char.index):
-                groups[-1].append(glyph)
-            else:
-                groups.append([glyph])
-        font = self.english_font if line.english else self.pygame_fonts["text"]
-        offset_y = (self.pygame_fonts["text"].get_ascent() - font.get_ascent()
-                    if line.english else 0)
-        for group in groups:
-            start, end = group[0], group[-1]
-            rect = pygame.Rect(pos_x + start.x, base_y + offset_y,
-                               max(1, end.x + end.width - start.x), font.get_height())
-            self.seed_hit_rects.append({"seed_id": start.source.seed_id, "rect": rect})
-
-    def configure_seed_context(self, seed_manager, event_id, seed_annotations=None):
-        self.seed_manager = seed_manager
-        self.seed_event_id = event_id
-        self.configure_seed_annotations(seed_annotations or {})
-
-    def configure_seed_annotations(self, seed_annotations):
-        self.seed_annotations = {
-            str(seed_id): [dict(line) for line in lines]
-            for seed_id, lines in (seed_annotations or {}).items()
-        }
-
-    def _seed_enabled(self, seed_id):
-        return bool(self.seed_manager and self.seed_manager.can_show(seed_id))
-
-    def update_seed_hover(self, mouse_pos):
-        self.hovered_seed_id = None
-        for item in self.seed_hit_rects:
-            if item["rect"].collidepoint(mouse_pos):
-                self.hovered_seed_id = item["seed_id"]
-                break
-        try:
-            cursor = (
-                pygame.SYSTEM_CURSOR_HAND
-                if self.hovered_seed_id
-                else pygame.SYSTEM_CURSOR_ARROW
-            )
-            pygame.mouse.set_cursor(cursor)
-        except pygame.error:
-            pass
-        return self.hovered_seed_id
-
-    def seed_at(self, mouse_pos):
-        for item in self.seed_hit_rects:
-            if item["rect"].collidepoint(mouse_pos):
-                return item["seed_id"]
-        return None
-
-    def get_seed_dialogue_lines(self, seed_id):
-        """Return the authored optional branch for a clickable seed."""
-        if not self._seed_enabled(seed_id):
-            return []
-        lines = self.seed_annotations.get(seed_id, [])
-        return [dict(line) for line in lines]
 
     def _get_dialogue_font_path(self):
         """dialogue で使うフォントファイルのパスを返す"""
@@ -639,7 +563,7 @@ class TextRenderer:
         line_height = base_h + self.ruby_h + 4
 
         total_base = sum(
-            len(t.base) if isinstance(t, (RubySpan, BotenSpan, SeedSpan)) else 1
+            len(t.base) if isinstance(t, (RubySpan, BotenSpan)) else 1
             for t in tokens
         )
         max_chars = min(total_base, self.max_chars_per_line)
@@ -701,39 +625,6 @@ class TextRenderer:
 
                 char_count += span_chars
 
-            elif isinstance(token, SeedSpan):
-                span_chars = min(len(token.base), self.max_chars_per_line - char_count)
-                grid_x = char_count * grid_char_width
-                enabled = (
-                    token.seed_id is None or self._seed_enabled(token.seed_id)
-                )
-                seed_color = color
-                if enabled:
-                    hovered = (
-                        token.seed_id is not None
-                        and token.seed_id == self.hovered_seed_id
-                    )
-                    seed_color = (
-                        SEED_TEXT_HOVER_COLOR
-                        if hovered
-                        else SEED_TEXT_COLOR
-                    )
-                for i, ch in enumerate(token.base[:span_chars]):
-                    ch_surf = self._render_text_with_effects(
-                        self.pygame_fonts["text"], ch, seed_color, is_name=False
-                    )
-                    x = grid_x + i * grid_char_width
-                    line_surface.blit(ch_surf, (x, self.ruby_h))
-                    if enabled:
-                        underline_y = self.ruby_h + ch_surf.get_height() - 2
-                        pygame.draw.line(
-                            line_surface,
-                            seed_color,
-                            (x, underline_y),
-                            (x + grid_char_width - 2, underline_y),
-                            2,
-                        )
-                char_count += span_chars
 
         return line_surface
 
@@ -798,11 +689,9 @@ class TextRenderer:
         
         return name_surface
     
-    def render_date(self):
-        """日付と史実天気を左上に表示する"""
+    def _date_labels(self):
         if not self.date_display_enabled:
             return
-        
         try:
             from core.services.time_manager import get_time_manager
             time_manager = get_time_manager()
@@ -830,18 +719,28 @@ class TextRenderer:
                     time_manager.current_day,
                     time_manager.current_period,
                 )
-            date_surface = self._cached_text_surface(
-                "calendar", self.date_font, date_text, self.date_color, render_text_with_effects)
-            self.screen.blit(date_surface, self.date_position)
+            return date_text, self.historical_weather.get_display_text(*weather_args)
+        except Exception as e:
+            if self.debug:
+                print(f"日付取得エラー: {e}")
 
-            weather_text = self.historical_weather.get_display_text(*weather_args)
+    def render_date(self):
+        """日付と史実天気を左上に表示する"""
+        labels = self._date_labels()
+        if self.win95:
+            self.win95.render(self, False, labels, date_only=True)
+            return
+        if not labels:
+            return
+        try:
+            date_text, weather_text = labels
+            date_surface = render_text_with_effects(self.date_font, date_text, self.date_color)
+            self.screen.blit(date_surface, self.date_position)
             if weather_text:
-                weather_surface = self._cached_text_surface(
-                    "calendar",
+                weather_surface = render_text_with_effects(
                     self.weather_font,
                     weather_text,
                     self.weather_color,
-                    render_text_with_effects,
                 )
                 self.screen.blit(weather_surface, self.weather_position)
         except Exception as e:
@@ -877,7 +776,6 @@ class TextRenderer:
     def toggle_auto_mode(self):
         self.auto_mode = not self.auto_mode
         self.reset_advance_indicator()
-        self.reset_auto_timer()
         if self.auto_mode:
             self.skip_mode = False  # autoモードONの時はskipモードOFF
         if self.debug:
@@ -887,7 +785,6 @@ class TextRenderer:
     def toggle_skip_mode(self):
         self.skip_mode = not self.skip_mode
         self.reset_advance_indicator()
-        self.reset_auto_timer()
         if self.skip_mode:
             self.auto_mode = False  # skipモードONの時はautoモードOFF
             self.skip_text()
@@ -923,6 +820,8 @@ class TextRenderer:
         background=None,
         active_characters=None,
         force_female=False,
+        monologue=None,
+        restoring=False,
     ):
         # A new scenario step must never inherit the previous wait animation.
         self.reset_advance_indicator()
@@ -946,8 +845,11 @@ class TextRenderer:
             print(f"[TEXT] {scroll_status}表示: {character_name} - '{text[:30] if text else ''}...'")
         
         # 変数置換を適用
-        substituted_text = self.name_manager.substitute_variables(text) if text is not None else ""
-        substituted_character_name = self.name_manager.substitute_variables(character_name) if character_name is not None else ""
+        if restoring:
+            substituted_text, substituted_character_name = text or "", character_name or ""
+        else:
+            substituted_text = self.name_manager.substitute_variables(text) if text is not None else ""
+            substituted_character_name = self.name_manager.substitute_variables(character_name) if character_name is not None else ""
         
         self.current_text = str(substituted_text)
         self.punctuation_waiting = False
@@ -961,27 +863,22 @@ class TextRenderer:
             token.char if isinstance(token, PlainChar) else token.base
             for token in self._current_tokens
         )
-        if self.seed_manager and self.seed_event_id:
-            for token in self._current_tokens:
-                if (isinstance(token, SeedSpan) and token.seed_id is not None
-                        and self._seed_enabled(token.seed_id)):
-                    self.seed_manager.encounter(
-                        self.seed_event_id, token.seed_id,
-                        speaker=self.current_character_name,
-                        text=self.current_text,
-                        force_female=self.current_force_female,
-                    )
 
         # A text-bearing scenario step has exactly one backlog write path.
         # Empty/control steps never mutate the history.
         backlog_manager = getattr(self, "backlog_manager", None)
-        if backlog_manager and self.current_text.strip():
+        if not restoring and backlog_manager and self.current_text.strip():
             backlog_manager.add_entry(
                 self.current_character_name,
                 self.current_text,
                 self.current_force_female,
                 display_lines=self._wrap_text(self.current_text),
             )
+        if self.win95:
+            self.win95.begin(self.current_text, self.current_character_name, monologue,
+                             force_female=self.current_force_female)
+            self._start_win95_page()
+            return
         # 現在の話者を記録
         if not hasattr(self, 'last_speaker'):
             self.last_speaker = None
@@ -1004,7 +901,10 @@ class TextRenderer:
                 current_line_count,
                 self.max_display_lines,
             )
-            self._begin_text_display()
+            self.displayed_chars = 0
+            self.last_char_time = pygame.time.get_ticks()
+            self.is_text_complete = False
+            self.reset_auto_timer()
             self.last_speaker = character_name
             self.last_force_female = bool(force_female)
             self.previous_text = text
@@ -1081,6 +981,21 @@ class TextRenderer:
         self.is_text_complete = skipping or not self.current_text
         self.text_complete_time = self.last_char_time if self.is_text_complete else 0
         self.reset_auto_timer()
+
+    def _start_win95_page(self):
+        self.displayed_chars = self.win95.rows[self.win95.first].start
+        self._total_base_chars = self.win95.limit
+        self.is_text_complete = self.displayed_chars >= self._total_base_chars
+        self.last_char_time = pygame.time.get_ticks()
+        self.punctuation_waiting = False
+        self.reset_auto_timer()
+        self.reset_advance_indicator()
+
+    def advance_text_page(self):
+        if self.win95 and self.is_text_complete and self.win95.next_page():
+            self._start_win95_page()
+            return True
+        return False
 
     def get_current_dialogue_last_line_y(self):
         """Return the Y of the newest row currently visible in the text area."""
@@ -1176,7 +1091,7 @@ class TextRenderer:
                 else:
                     self.is_text_complete = True
                     self.text_complete_time = current_time
-                    break
+                    return
                     
                     # バックログへの追加処理は skip_text() でのみ実行するよう変更（重複防止）
                     # update()での自動追加は無効化
@@ -1218,7 +1133,6 @@ class TextRenderer:
 
     def render_paragraph(self):
         """現在の会話データを描画する（26文字自動改行 + 3行スクロール）"""
-        self.seed_hit_rects = []
         if not self.current_text:
             # 空テキストのログを1回だけ出力するためのフラグ管理
             if not hasattr(self, '_empty_text_logged') or not self._empty_text_logged:
@@ -1287,50 +1201,11 @@ class TextRenderer:
                     pos_y = int(round(y)) - self.ruby_h
                     margin = self._layout_line_render_padding(single_line)
                     self.screen.blit(text_surface, (pos_x - margin, pos_y - margin))
-                    if isinstance(single_line, LayoutLine):
-                        self._record_layout_seed_hit_rects(
-                            single_line, self.displayed_chars, pos_x, int(round(y))
-                        )
-                    else:
-                        self._record_seed_hit_rects(single_line, pos_x, int(round(y)))
                 except Exception as e:
                     if self.debug:
                         print(f"テキスト描画エラー: {e}, テキスト: '{single_line}'")
             y += self.text_line_height # 各行の後に高さを加算
         return y
-
-    def _record_seed_hit_rects(self, text_line, pos_x, base_y):
-        tokens = parse_inline_markup(text_line)
-        sample_surface = self.pygame_fonts["text"].render("あ", True, self.text_color)
-        stretch_factor = (
-            FONT_EFFECTS.get("stretch_factor", 1.0)
-            if FONT_EFFECTS.get("enable_stretched", False)
-            else 1.0
-        )
-        grid_width = (
-            int(
-                sample_surface.get_width()
-                * stretch_factor
-                * TEXT_RENDERER_CONFIG["grid_char_width_margin"]
-            )
-            + self.char_spacing
-        )
-        char_count = 0
-        for token in tokens:
-            if isinstance(token, PlainChar):
-                char_count += 1
-                continue
-            span_length = len(token.base)
-            if (isinstance(token, SeedSpan) and token.seed_id is not None
-                    and self._seed_enabled(token.seed_id)):
-                rect = pygame.Rect(
-                    pos_x + char_count * grid_width,
-                    base_y,
-                    span_length * grid_width,
-                    self.pygame_fonts["text"].get_height(),
-                )
-                self.seed_hit_rects.append({"seed_id": token.seed_id, "rect": rect})
-            char_count += span_length
 
     def render_scroll_text(self):
         """スクロールテキストを描画する（各行に適切な話者名を表示）"""
@@ -1380,8 +1255,6 @@ class TextRenderer:
                     'force_female': speakers_info['force_female'][block_index]
                         if block_index < len(speakers_info['force_female']) else False,
                     'show_speaker': should_show_speaker,
-                    # スクロール内の過去発言に残ったタネは表示だけ行い、
-                    # 現在進行中の最新発言にあるタネだけクリック可能にする。
                     'is_latest_block': is_latest_block,
                     'visible_chars': visible_count,
                 })
@@ -1472,18 +1345,6 @@ class TextRenderer:
                     scroll_text_y = int(round(y)) - self.ruby_h
                     margin = self._layout_line_render_padding(single_line)
                     self.screen.blit(text_surface, (scroll_text_x - margin, scroll_text_y - margin))
-                    if mapping.get('is_latest_block'):
-                        if isinstance(single_line, LayoutLine):
-                            self._record_layout_seed_hit_rects(
-                                single_line, mapping['visible_chars'],
-                                scroll_text_x, int(round(y)),
-                            )
-                        else:
-                            self._record_seed_hit_rects(
-                                single_line,
-                                scroll_text_x,
-                                int(round(y)),
-                            )
                 except Exception as e:
                     if self.debug:
                         print(f"スクロールテキスト描画エラー: {e}, テキスト: '{single_line}'")
@@ -1517,12 +1378,6 @@ class TextRenderer:
             return False
         choice_renderer = game_state.get("choice_renderer")
         if choice_renderer is not None and choice_renderer.is_choice_showing():
-            return False
-        seed_answer = game_state.get("seed_answer_overlay")
-        if seed_answer is not None and not getattr(seed_answer, "suspended", False):
-            return False
-        seed_list = game_state.get("seed_list_overlay")
-        if seed_list is not None and getattr(seed_list, "is_showing", False):
             return False
 
         # Enter only advances a completed line after all step-level animation
@@ -1576,6 +1431,15 @@ class TextRenderer:
             # Date/weather remain part of the scene and are dimmed by the
             # backlog overlay, while dialogue is redrawn above that overlay.
             self.render_date()
+            return
+        if self.win95:
+            if game_state is not None and not game_state.get("show_text", True):
+                self.win95.render(self, False, None, date_only=True)
+                return
+            marker = self._can_show_advance_indicator(game_state) and self._advance_indicator_is_visible(
+                pygame.time.get_ticks()
+            )
+            self.win95.render(self, marker, self._date_labels())
             return
         self.render_paragraph()
         self.render_advance_indicator(game_state)

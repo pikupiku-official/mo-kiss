@@ -1,0 +1,262 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pygame as pg
+import pytest
+
+from dialogue.controller2 import handle_enter_key
+from dialogue.backlog_manager import BacklogManager
+from core.config import TEXT_COLOR_FEMALE
+from dialogue.data_normalizer import normalize_dialogue_data
+from dialogue.dialogue_loader import DialogueLoader
+from dialogue.dialogue_subsystem import DialogueSubsystem
+from dialogue.ir_builder import build_ir_from_normalized
+from dialogue.scenario_manager import advance_dialogue_ir
+from dialogue.text_renderer import TextRenderer
+from dialogue.win95_dialogue import display_char
+
+
+@pytest.fixture
+def renderer(monkeypatch, tmp_path):
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("MOKISS_PROFILE_ROOT", str(tmp_path))
+    pg.init()
+    if not pg.display.get_surface():
+        pg.display.set_mode((1, 1))
+    r = TextRenderer(pg.Surface((1440, 1080)))
+    r.date_display_enabled = False
+    r.enable_win95()
+    return r
+
+
+def compile_steps(script):
+    loader = DialogueLoader.__new__(DialogueLoader)
+    loader.debug = loader.disable_scroll_continue = False
+    loader.max_chars_per_line = 20
+    raw = loader.parse_ks_script(script)
+    return build_ir_from_normalized(normalize_dialogue_data(raw))
+
+
+def test_explicit_mode_and_speaker_defaults(renderer):
+    script = (
+        "////\n「冒頭」\n//純一//\n「（心の声）」\n////\n「・・・」\n"
+        "「長い回想」[monologue]\n「普通の台詞」\n"
+        "//独白//\n「一」\n「二」\n[scroll-stop]\n「三」\n"
+        "//ナレ//\n「四」[dialogue]\n「五」"
+    )
+    gs = {"text_renderer": renderer, "ir_data": compile_steps(script)}
+    for solo, history in [(True, 0), (False, 0), (False, 0), (True, 0), (False, 0),
+                          (True, 0), (True, 1), (True, 0), (False, 0), (True, 0)]:
+        assert advance_dialogue_ir(gs)
+        assert renderer.win95.solo is solo
+        assert len(renderer.win95.history) == history
+        renderer.skip_text()
+    assert not advance_dialogue_ir(gs)
+
+
+def test_opening_and_train_from_real_ks(renderer):
+    events = Path(__file__).resolve().parents[1] / "events"
+    for name in ("E000", "E001"):
+        steps = compile_steps((events / (name + ".ks")).read_text(encoding="utf-8-sig"))["steps"]
+        lines = [s["text"] for s in steps if s.get("text")]
+        assert lines[0]["monologue"]
+        for line in lines:
+            if not line.get("monologue"):
+                break
+            renderer.set_dialogue(line["body"], line["speaker"], monologue=True)
+            renderer.skip_text()
+            if "日曜洋画劇場" in line["body"]:
+                break
+    assert len(renderer.win95.history) == 6
+    assert renderer.win95._top() == 377
+    assert all("＿＿＿" not in text for text, _, _ in renderer.win95.history)
+
+
+def test_page_break_keeps_whole_paragraph_and_clears_on_blank_step(renderer):
+    for _ in range(10):
+        renderer.set_dialogue("一行", "ナレ")
+        renderer.skip_text()
+    assert len(renderer.win95.history) == 9
+    renderer.set_dialogue("次" * 42, "ナレ")
+    assert not renderer.win95.history
+    renderer.set_dialogue("", "")
+    renderer.set_dialogue("別の場面", "ナレ")
+    assert not renderer.win95.history
+
+
+def test_long_speech_pages_do_not_skip_or_advance_ks(renderer):
+    gs = dict(text_renderer=renderer, choice_renderer=SimpleNamespace(is_choice_showing=lambda: False),
+              backlog_manager=SimpleNamespace(is_showing_backlog=lambda: False), ir_step_index=4)
+    renderer.set_dialogue("文" * 91, "純一")
+    handle_enter_key(gs)
+    assert renderer.is_text_complete and renderer.displayed_chars == 84
+    handle_enter_key(gs)
+    assert renderer.is_displaying() and renderer.win95.first == 3
+    handle_enter_key(gs)
+    assert renderer.displayed_chars == 91 and gs["ir_step_index"] == 4
+    assert not renderer.advance_text_page()
+
+
+def test_resume_mid_paragraph_and_read_old_snapshot(renderer):
+    shell = DialogueSubsystem.__new__(DialogueSubsystem)
+    shell.current_event_id = "E001"
+    shell.event_file = "events/E001.ks"
+    shell.game_state = {"text_renderer": renderer}
+    renderer.set_dialogue("一行目", "ナレ")
+    renderer.skip_text()
+    renderer.set_dialogue("二行目の途中", "ナレ")
+    renderer.displayed_chars = 3
+    snapshot = json.loads(json.dumps(shell.export_save_state()))
+    renderer.set_dialogue("切替", "純一")
+    shell.restore_save_state(snapshot)
+    assert renderer.win95.solo and renderer.win95.history == [("一行目", 0, False)]
+    assert renderer.displayed_chars == 3 and renderer.is_displaying()
+    del snapshot["text"]["win95"]
+    renderer.set_dialogue("切替", "純一")
+    shell.restore_save_state(snapshot)
+    assert renderer.win95.solo and renderer.is_text_complete
+    assert not renderer.win95.history
+
+
+def test_mixed_text_and_display_normalization(renderer):
+    renderer.set_dialogue('{純一|じゅんいち}と{boten:桃子} A⽥', "純一")
+    renderer.render()
+    renderer.skip_text()
+    renderer.render()
+    assert display_char("⽥") == "田" and "⽥" in renderer.current_text
+    renderer.render({"show_text": False})
+
+
+def test_matches_approved_binary_ink_and_screen_tone(renderer):
+    def frame():
+        renderer.screen.fill("white")
+        renderer.render()
+        return pg.transform.scale(renderer.screen, (640, 480))
+
+    renderer.set_dialogue("田", "桃子")
+    renderer.skip_text()
+    screen = frame()
+    assert screen.get_at((19, 332)).r == 255
+    assert screen.get_at((20, 332)).r == 0
+    assert 152 <= screen.get_at((21, 332)).r <= 153
+    assert screen.get_at((21, 333)).r == 0
+    renderer.set_dialogue("田", "ナレ")
+    renderer.skip_text()
+    screen = frame()
+    assert 126 <= screen.get_at((0, 0)).r <= 128
+    assert screen.get_at((0, 0)) == screen.get_at((639, 479))
+    glyph = pg.Surface((24, 24), pg.SRCALPHA)
+    renderer.win95._font(18).render_to(glyph, (0, 0), "田", "white")
+    mask = pg.mask.from_surface(glyph)
+    bold = mask.copy()
+    bold.draw(mask, (1, 0))
+    for y in range(22):
+        for x in range(22):
+            value = screen.get_at((40+x, 35+y)).r
+            if bold.get_at((x, y)):
+                assert value == 255
+            elif x >= 2 and y >= 2 and bold.get_at((x-2, y-2)):
+                assert value == 0
+            else:
+                assert value == screen.get_at((0, 0)).r
+
+
+def test_editor_preserves_inline_mode():
+    from event_editor import EventEditorGUI
+    for tag in ("[monologue]", "[dialogue]"):
+        source = f"//純一//\n「元の台詞」{tag}[female]\n"
+        step = EventEditorGUI._parse_steps_from_ks_text(None, source)[0]
+        updated = EventEditorGUI._build_step_update_text(
+            None, source, step, "純一", "次の台詞", False, True, []
+        )
+        assert f"「次の台詞」{tag}[female]" in updated
+
+
+@pytest.mark.parametrize("style", ["win95", "legacy"])
+def test_scheduled_game_can_use_either_renderer(renderer, monkeypatch, tmp_path, style):
+    from core import config
+    from dialogue import game_manager
+
+    monkeypatch.setattr(config, "DIALOGUE_STYLE", style)
+    monkeypatch.setattr(game_manager, "IR_DUMP_JSON", False)
+    script = tmp_path / "test.ks"
+    script.write_text("//ナレ//\n「最初」\n「次」\n//純一//\n「おはよう」", encoding="utf-8")
+    dialogue = DialogueSubsystem(pg.display.get_surface(), renderer.screen, str(script),
+                                 story_flags_path=str(tmp_path / "flags.json"))
+    gs = dialogue.game_state
+    r = gs["text_renderer"]
+    r.date_display_enabled = False
+    try:
+        dialogue.on_enter()
+        assert r.current_text == "最初"
+        r.skip_text()
+        assert advance_dialogue_ir(gs)
+        r.skip_text()
+        dialogue.render()
+        if style == "win95":
+            assert r.win95.history == [("最初", 0, False)]
+            assert not r.scroll_manager.is_scroll_mode()
+        else:
+            assert r.win95 is None and r.scroll_manager.is_scroll_mode()
+        assert advance_dialogue_ir(gs)
+        assert r.current_text == "おはよう"
+        if style == "win95":
+            assert not r.win95.solo and not r.win95.history
+    finally:
+        dialogue.cleanup()
+
+
+@pytest.mark.parametrize(("speaker", "force_female"), [("桃子", False), ("？？", True)])
+def test_pink_ink_matches_in_speech_and_backlog(renderer, speaker, force_female):
+    backlog = BacklogManager(renderer.screen)
+    renderer.set_backlog_manager(backlog)
+    for _ in range(15):
+        renderer.set_dialogue("前の台詞", "純一")
+    renderer.set_dialogue("田", speaker, force_female=force_female)
+    renderer.skip_text()
+
+    renderer.screen.fill("white")
+    renderer.render()
+    speech = pg.transform.scale(renderer.screen, (640, 480))
+    backlog.open_backlog()
+    renderer.screen.fill("white")
+    backlog.render()
+    history = pg.transform.scale(renderer.screen, (640, 480))
+
+    for area in (pg.Rect(40, 345, 58, 18), pg.Rect(40, 373, 22, 20)):
+        def pink_pixels(surface):
+            return {
+                (x, y) for x in range(area.left, area.right) for y in range(area.top, area.bottom)
+                if surface.get_at((x, y))[:3] == TEXT_COLOR_FEMALE
+            }
+        assert pink_pixels(speech)
+        assert pink_pixels(speech) == pink_pixels(history)
+
+    assert backlog.max_scroll_offset > 0
+    backlog.handle_input(pg.event.Event(pg.MOUSEWHEEL, y=50, x=0))
+    assert backlog.scroll_offset == backlog.max_scroll_offset
+    assert backlog.handle_input(pg.event.Event(pg.KEYDOWN, key=pg.K_b))
+    assert not backlog.is_showing_backlog()
+
+
+def test_monologue_restores_per_paragraph_color(renderer):
+    renderer.set_dialogue("田", "ナレ", force_female=True)
+    renderer.skip_text()
+    renderer.set_dialogue("西", "ナレ")
+    renderer.skip_text()
+    data = json.loads(json.dumps(renderer.win95.snapshot(renderer.displayed_chars)))
+    renderer.win95.restore(data)
+    renderer.screen.fill("white")
+    renderer.render()
+    frame = pg.transform.scale(renderer.screen, (640, 480))
+    def colors(y):
+        return {frame.get_at((x, row))[:3] for x in range(40, 60) for row in range(y, y + 18)}
+    assert TEXT_COLOR_FEMALE in colors(35)
+    assert (255, 255, 255) in colors(77)
+    assert TEXT_COLOR_FEMALE not in colors(77)
+    data["history"] = [["田", 0]]
+    renderer.win95.restore(data)
+    assert renderer.win95.history == [("田", 0, False)]
