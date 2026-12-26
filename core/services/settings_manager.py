@@ -21,6 +21,7 @@ DEFAULT_SETTINGS = {
     "text_speed": 0.5,
     "dialogue_font": "Ayu",
     "fullscreen": False,
+    "mixer_intro_seen": False,
 }
 
 _VOLUME_KEYS = {
@@ -57,7 +58,7 @@ class SettingsManager:
                     value = max(0.0, min(1.0, float(value)))
                 except (TypeError, ValueError):
                     value = default
-            elif key == "fullscreen":
+            elif key in ("fullscreen", "mixer_intro_seen"):
                 value = bool(value)
             elif key == "dialogue_font" and value not in ("Ayu", "Kappa"):
                 value = default
@@ -82,7 +83,7 @@ class SettingsManager:
             raise KeyError(key)
         if key in _VOLUME_KEYS or key == "text_speed":
             value = max(0.0, min(1.0, float(value)))
-        elif key == "fullscreen":
+        elif key in ("fullscreen", "mixer_intro_seen"):
             value = bool(value)
         elif key == "dialogue_font" and value not in ("Ayu", "Kappa"):
             raise ValueError(value)
@@ -98,7 +99,8 @@ class SettingsManager:
             self.save()
 
     def reset(self):
-        self.values = deepcopy(DEFAULT_SETTINGS)
+        # Reset the controls without replaying the equipment introduction.
+        self.values = dict(DEFAULT_SETTINGS, mixer_intro_seen=self.values["mixer_intro_seen"])
         self._apply_runtime_change("master_volume")
         self._apply_runtime_change("text_speed")
         self.save()

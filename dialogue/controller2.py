@@ -1,6 +1,7 @@
 ﻿import pygame
 from .model import advance_dialogue
 from core.config import (
+    CHOICE_HIGHLIGHT_COLOR,
     get_ui_button_positions,
     get_configured_key,
     DEBUG,
@@ -68,7 +69,7 @@ def draw_playback_controls(game_state, screen):
         rect = button.get_rect(topleft=positions[name])
         screen.blit(button, rect)
         if getattr(renderer, f"{name}_mode", False):
-            pygame.draw.rect(screen, (255, 220, 110), rect.inflate(6, 6), 2)
+            pygame.draw.rect(screen, CHOICE_HIGHLIGHT_COLOR, rect.inflate(6, 6), 2)
 
 def draw_dialogue_ui(game_state, screen):
     """Draw the campaign speech, date and controls in the same order in previews."""

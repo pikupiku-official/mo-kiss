@@ -149,7 +149,7 @@ class StartupSplash:
                 return False
             if self._option is not None:
                 option_events = list(self._option_events(events))
-                self._option.poll_mock_shortcuts(option_events, allow_await=False)
+                self._option.poll_option_shortcut(option_events)
                 if self._option.handle_events(option_events) is OptionAction.RESUME:
                     self._option = None
             else:

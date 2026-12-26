@@ -136,6 +136,11 @@ class GameLoop:
             result = app.current_subsystem.handle_events(events)
         if result:
             app._handle_transition(result)
+            # The door animation restores the menu before opening settings.
+            # Present the new overlay in this same frame.
+            if app.option_subsystem:
+                self._render_option()
+                return
         if app.current_subsystem:
             app.current_subsystem.update()
         if app.current_subsystem:

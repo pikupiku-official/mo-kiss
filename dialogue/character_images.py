@@ -242,7 +242,7 @@ def character_images(game_state):
     return cache
 
 
-def prepare_character_images(game_state):
+def prepare_character_images(game_state, *, cancelled=None, progress=report_loading_progress):
     """Prepare the poses used by this scene before starting its animation clock.
 
     Walk IR in authoring order to inherit torso, size and unchanged parts.
@@ -289,12 +289,14 @@ def prepare_character_images(game_state):
                             blink = f'{base}_{suffix}'
                             if blink in available:
                                 requests.setdefault(('eye', blink), set()).add(scale)
-        report_loading_progress(10 + 15 * (step_index + 1) / len(steps))
+        progress(10 + 15 * (step_index + 1) / len(steps))
     # Keep the beginning of very large scenes warm if they exceed the budget.
-    report_loading_progress(25)
+    progress(25)
     ordered = {identity: requests[identity] for identity in reversed(requests)}
     for index, _ in enumerate(cache.prepare_many(ordered)):
-        report_loading_progress(25 + 70 * (index + 1) / len(requests))
+        if cancelled is not None and cancelled.is_set():
+            return
+        progress(25 + 70 * (index + 1) / len(requests))
     from .cg_manager import prepare_cg_images
     prepare_cg_images(game_state)
-    report_loading_progress(95)
+    progress(95)

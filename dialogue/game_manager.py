@@ -12,7 +12,7 @@ from .data_normalizer import normalize_dialogue_data
 from .ir_builder import build_ir_from_normalized, dump_ir_json, get_ir_dump_path
 from core.ui.loading_screen import report_loading_progress
 
-def initialize_game(dialogue_file="events/E001.ks", *, story_flags_path=None, require_script=False):
+def initialize_game(dialogue_file="events/E001.ks", *, story_flags_path=None, require_script=False, defer_assets=False):
     """ゲームの初期化を行う
 
     Args:
@@ -209,6 +209,8 @@ def initialize_game(dialogue_file="events/E001.ks", *, story_flags_path=None, re
         'active_characters': [],
         'last_dialogue_logged': False
     }
+    if defer_assets:
+        return game_state
     from .character_images import prepare_character_images
     prepare_character_images(game_state)
     se_manager.prepare_effects(ir_data["steps"])

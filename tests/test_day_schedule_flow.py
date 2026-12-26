@@ -80,16 +80,22 @@ def test_date_card_grain_only_removes_pixels(monkeypatch):
     assert mask.count() == 0
 
 
-def test_date_card_click_skips_but_checklist_waits(monkeypatch):
+def test_date_card_ignores_advance_but_checklist_accepts_input(monkeypatch):
     from core.ui.day_schedule import DayScheduleScreen
     monkeypatch.setattr("core.ui.date_card._keys", lambda: {})
     args = (pygame.Surface((640, 480)), date(1999, 6, 6), [], True)
     card = DayScheduleScreen(*args, fixed=True)
     click = [pygame.event.Event(kind, button=1, pos=(320, 240))
              for kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)]
-    assert card.handle_events(click) == BeginDay(())
+    assert card.handle_events(click) is None
+    for key in (pygame.K_RETURN, pygame.K_SPACE, pygame.K_KP_ENTER, pygame.K_LCTRL):
+        assert card.handle_events([pygame.event.Event(pygame.KEYDOWN, key=key)]) is None
+    card.card.steps.clear()
+    card.card.due = -card.card.FADE_MS
+    assert card.handle_events(click[:1]) == BeginDay(())
     checklist = DayScheduleScreen(*args)
     assert checklist.card is None and checklist.handle_events([]) is None
+    assert checklist.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)]) == BeginDay(())
 
 
 @pytest.fixture
@@ -107,12 +113,13 @@ def campaign(tmp_path, monkeypatch):
     monkeypatch.setattr(name_manager, "_name_manager", None)
 
     class DialogueStub(SubsystemBase):
-        def __init__(self, screen, virtual_screen, event_file, *, story_flags_path):
+        def __init__(self, screen, virtual_screen, event_file, *, story_flags_path, defer_assets=False):
             super().__init__(screen)
             self.event_file = event_file
             self.current_event_id = Path(event_file).stem
             renderer = SimpleNamespace(set_event_datetime=lambda value: None)
-            self.game_state = {"text_renderer": renderer}
+            self.game_state = {"text_renderer": renderer, "ir_data": {"steps": []},
+                               "se_manager": SimpleNamespace(prepare_effects=lambda steps: None)}
             self.paragraph_index = 0
 
         def export_save_state(self):
@@ -315,3 +322,69 @@ def test_campaign_uses_phone_option_with_slots_only_during_the_story(campaign):
     overlay = app.option_subsystem.overlay
     assert isinstance(overlay, OptionImageOverlay)
     assert {3, 4} <= overlay.disabled_numbers
+
+
+def test_fixed_day_prepares_once_before_commit(campaign, monkeypatch):
+    app, _ = campaign([])
+    scene = app.current_subsystem
+    from threading import Event
+    release = Event()
+    finished = Event()
+
+    def prepare(state, *, cancelled, progress):
+        assert release.wait(3)
+        finished.set()
+
+    monkeypatch.setattr("dialogue.character_images.prepare_character_images", prepare)
+    scene.update()
+    assert scene.preload is not None
+    scene.card.steps.clear()
+    release.set()
+    assert finished.wait(3)
+    for _ in range(100):
+        scene.update()
+        if scene.preload is None:
+            break
+        pygame.time.wait(1)
+    prepared = scene.prepared
+    assert prepared.event_file == "events/E000.ks"
+    assert app.day_flow.state.queue is None
+    scene.card.due = -scene.card.FADE_MS
+    app._handle_transition(scene.handle_events([]))
+    assert app.current_subsystem is prepared
+    assert app.current_event_id == "E000"
+
+
+def test_late_preload_continues_on_loading_screen(campaign, monkeypatch):
+    from threading import Event
+
+    app, _ = campaign([])
+    scene = app.current_subsystem
+    release = Event()
+    started = Event()
+    states = []
+    shown = []
+
+    def prepare(state, *, cancelled, progress):
+        states.append(state)
+        progress(57)
+        started.set()
+        assert release.wait(3)
+        progress(95)
+
+    def show(self, message, progress):
+        shown.append(progress)
+        release.set()
+
+    monkeypatch.setattr("dialogue.character_images.prepare_character_images", prepare)
+    monkeypatch.setattr("core.ui.loading_screen.LoadingScreen.show", show)
+    scene.update()
+    assert started.wait(3)
+    scene.card.steps.clear()
+    scene.card.due = -scene.card.FADE_MS
+    result = scene.handle_events([])
+    assert result == BeginDay(()) and scene.card.opacity == 0
+    assert not shown
+    app._handle_transition(result)
+    assert shown == [57, 95, 100]
+    assert len(states) == 1 and app.current_subsystem.game_state is states[0]

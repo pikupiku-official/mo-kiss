@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pygame as pg
 
+from core.config import CHOICE_HIGHLIGHT_COLOR
 from core.path_utils import get_project_root
 from core.services.time_manager import WEEKDAY_NAMES
 from core.ui.classic import ClassicCanvas, PAPER
@@ -141,7 +142,7 @@ class DialogueHUD:
             x = self._weather(ink, x + 14, weather)
         if mode:
             # Fit inside the 40px left margin of the first monologue line.
-            self.font._write(ink, 10, 26, mode, 12, color=(255, 230, 120))
+            self.font._write(ink, 10, 26, mode, 12, color=CHOICE_HIGHLIGHT_COLOR)
         self.base = pg.Surface(ink.get_size(), pg.SRCALPHA)
         paint_ink(self.base, ink)
         if mode:

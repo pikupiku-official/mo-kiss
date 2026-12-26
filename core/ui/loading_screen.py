@@ -151,13 +151,13 @@ _active_progress = ContextVar("loading_progress", default=None)
 
 
 @contextmanager
-def loading_progress(message="読み込み中・・・", screen=None, *, present=None):
+def loading_progress(message="読み込み中・・・", screen=None, *, present=None, initial_percent=0):
     """Show measured progress only for the active loading transition."""
     painter = LoadingScreen(screen, present) if present is not None else get_loading_screen(screen)
     progress = _LoadingProgress(painter, message)
     token = _active_progress.set(progress)
     try:
-        progress.update(0)
+        progress.update(initial_percent)
         yield progress
         progress.update(100)
     finally:

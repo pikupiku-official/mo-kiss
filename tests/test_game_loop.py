@@ -36,6 +36,20 @@ def _application(calls, subsystem):
     )
 
 
+def test_settings_cover_menu_on_the_door_transition_frame(monkeypatch):
+    calls = []
+    menu = SimpleNamespace(handle_events=lambda events: "show_settings",
+                           update=lambda: calls.append("update"),
+                           render=lambda: calls.append("menu"))
+    app = _application(calls, menu)
+    def open_settings(result):
+        app.option_subsystem = SimpleNamespace(render_overlay=lambda: calls.append("intro"))
+    app._handle_transition = open_settings
+    monkeypatch.setattr(pygame.display, "flip", lambda: calls.append("flip"))
+    GameLoop(app, dialogue_type=_DialogueMarker).run_frame()
+    assert calls[:4] == ["menu", "intro", "present", "flip"]
+
+
 def test_normal_frame_dispatches_updates_and_presents(monkeypatch):
     calls = []
 

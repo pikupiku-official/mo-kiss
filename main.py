@@ -56,7 +56,7 @@ from core.flow.session_flow import SessionFlow
 from core.ui.option_subsystem import OptionSubsystem
 from core.services.save_manager import get_save_manager
 from core.services.settings_manager import get_settings_manager
-from core.ui.loading_screen import event_loading_label, loading_progress
+from core.ui.loading_screen import event_loading_label, loading_progress, report_loading_progress
 from core.flow.scene_manager import SceneManager
 from core.runtime.window_controller import WindowController
 from core.runtime.window_frame import GameWindowFrame
@@ -150,6 +150,37 @@ class GameApplication:
             dialogue_type=DialogueSubsystem,
         )
 
+    def _preload_fixed_event(self, event_file):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from dialogue.character_images import prepare_character_images
+
+        dialogue = DialogueSubsystem(
+            self.screen, self.virtual_screen, event_file,
+            story_flags_path=os.path.join(get_current_state_dir(), "story_flags.json"),
+            defer_assets=True,
+        )
+        state = dialogue.game_state
+        # Only the unpublished scene's image cache runs off the UI thread.
+        percent = 10
+
+        def record_progress(value):
+            nonlocal percent
+            percent = value
+
+        cancelled = Event()
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            job = worker.submit(prepare_character_images, state, cancelled=cancelled, progress=record_progress)
+            try:
+                while not job.done():
+                    yield event_file, percent
+                job.result()
+            finally:
+                cancelled.set()
+        report_loading_progress(95)
+        state["se_manager"].prepare_effects(state["ir_data"]["steps"])
+        return dialogue
+
     def _create_dialogue(self, event_file):
         day_flow = getattr(self, "day_flow", None)
         if day_flow is None or day_flow.state is None:
@@ -158,6 +189,10 @@ class GameApplication:
             self.screen, self.virtual_screen, event_file,
             story_flags_path=os.path.join(get_current_state_dir(), "story_flags.json"),
         )
+        return self._configure_dialogue(dialogue)
+
+    def _configure_dialogue(self, dialogue):
+        day_flow = self.day_flow
         day = day_flow.state.date
         clock = day_flow.schedule.clock_text(day_flow.state.current_event_id)
         renderer = dialogue.game_state["text_renderer"]
@@ -418,9 +453,11 @@ class GameApplication:
         state = day_flow.state
         options, has_required = day_flow.choices(state)
         self.current_event_id = None
+        fixed = day_flow.schedule.fixed_days.get(state.date)
         self.switch_to(DayScheduleScreen(
             self.screen, state.date, options, has_required,
-            fixed=state.date in day_flow.schedule.fixed_days, selection=selection,
+            fixed=fixed is not None, selection=selection,
+            preload=self._preload_fixed_event(f"events/{fixed[0]}.ks") if fixed else None,
             first_day=state.date == day_flow.schedule.start_date,
         ), "day_schedule")
 
@@ -445,12 +482,32 @@ class GameApplication:
             self.current_event_id = os.path.splitext(os.path.basename(event_file))[0]
 
         try:
-            if request.display_loading:
+            scene = self.current_subsystem
+            pending = (isinstance(scene, DayScheduleScreen) and scene.preload is not None
+                       and scene.preload_file == event_file)
+            if pending:
+                scene.update()  # Catch completion during the final fade frame.
+                pending = scene.preload is not None
+            prepared = scene.prepared if isinstance(scene, DayScheduleScreen) else None
+            if prepared is not None and prepared.event_file == event_file:
+                dialogue = self._configure_dialogue(prepared)
+            elif request.display_loading:
                 with (
                     self.window_controller.loading_pointer(),
-                    loading_progress(event_loading_label, self.virtual_screen, present=self._present_virtual_screen),
+                    loading_progress(
+                        event_loading_label, self.virtual_screen, present=self._present_virtual_screen,
+                        initial_percent=scene.preload_percent if pending else 0,
+                    ) as progress,
                 ):
-                    dialogue = self._create_dialogue(event_file)
+                    if pending:
+                        while scene.preload is not None:
+                            progress.update(scene.preload_percent)
+                            pygame.time.wait(12)
+                            scene.update()
+                    if pending and scene.prepared is not None:
+                        dialogue = self._configure_dialogue(scene.prepared)
+                    else:
+                        dialogue = self._create_dialogue(event_file)
             else:
                 dialogue = self._create_dialogue(event_file)
             self.switch_to(dialogue, 'dialogue')
@@ -479,6 +536,8 @@ class GameApplication:
 
         print('🎯 メインゲームループ開始（タイトル → メインメニュー → ゲーム）')
         finished = GameLoop(self, dialogue_type=DialogueSubsystem).run()
+        if isinstance(self.current_subsystem, DayScheduleScreen):
+            self.current_subsystem.cleanup()
         if finished:
             self.cleanup()
         else:

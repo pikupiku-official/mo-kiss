@@ -28,7 +28,7 @@ class DialogueSubsystem(SubsystemBase):
     """dialogue システムの SubsystemBase ラッパー"""
 
     def __init__(self, screen: pygame.Surface, virtual_screen: pygame.Surface,
-                 event_file: str | None = None, *, story_flags_path=None):
+                 event_file: str | None = None, *, story_flags_path=None, defer_assets=False):
         """
         Args:
             screen:         実画面（フルスクリーン）
@@ -70,7 +70,7 @@ class DialogueSubsystem(SubsystemBase):
             else:
                 self.game_state = _init_game(
                     os.path.join(get_project_root(), event_file),
-                    story_flags_path=story_flags_path, require_script=True,
+                    story_flags_path=story_flags_path, require_script=True, defer_assets=defer_assets,
                 )
         finally:
             # 例外発生時も必ず config を復元（⑦修正）

@@ -44,6 +44,7 @@ class OptionSubsystem:
         self.screen = screen
         self.overlay = overlay
         self._fullscreen_callback = fullscreen_callback
+        self._settings_parent = None
         self._held_direction_key = None
         self._next_direction_repeat_at_ms = None
 
@@ -182,6 +183,7 @@ class OptionSubsystem:
         if requested_action is not None:
             if requested_action == "settings":
                 self._clear_held_direction()
+                self._settings_parent = self.overlay
                 self.overlay = SettingsFaderOverlay(
                     self.screen,
                     fullscreen_callback=self._fullscreen_callback,
@@ -207,35 +209,58 @@ class OptionSubsystem:
     def _handle_settings_fader(self, events):
         if self.overlay.is_closing:
             if self.overlay.is_close_animation_finished():
-                return OptionAction.RESUME
+                if self._settings_parent is None:
+                    return OptionAction.RESUME
+                self.overlay, self._settings_parent = self._settings_parent, None
             return None
 
         for event in events:
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if ((event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE)
+                    or (event.type == pygame.MOUSEBUTTONDOWN and event.button == 3)):
                 self.overlay.start_close()
+                return None
+            if self.overlay.awaiting_intro:
+                if ((event.type == pygame.MOUSEBUTTONDOWN and event.button == 1)
+                        or (event.type == pygame.KEYDOWN and not getattr(event, "repeat", False)
+                            and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE))):
+                    self.overlay.advance_intro()
+                continue
+            if event.type in (pygame.WINDOWFOCUSLOST, pygame.WINDOWMINIMIZED):
+                self.overlay.end_drag()
+                self.overlay.pressed_action = None
+                self.overlay.hovered_action = None
                 continue
             if event.type == pygame.MOUSEMOTION:
                 self.overlay.update_hover(event.pos)
-                if self.overlay.dragging_fader is not None:
+                # The native caption can consume a release outside the client.
+                if not getattr(event, "buttons", (1,))[0]:
+                    self.overlay.end_drag()
+                    self.overlay.pressed_action = None
+                elif self.overlay.dragging_fader is not None:
                     self.overlay.drag_to(event.pos)
                 continue
-            if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
-                self.overlay.end_drag()
+            if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                self.overlay.pressed_action = self.overlay.action_at(event.pos)
+                if self.overlay.pressed_action is None:
+                    self.overlay.begin_drag(event.pos)
                 continue
-            if event.type != pygame.MOUSEBUTTONDOWN or event.button != 1:
+            if event.type != pygame.MOUSEBUTTONUP or event.button != 1:
                 continue
 
-            action = self.overlay.action_at(event.pos)
+            self.overlay.end_drag()
+            action = self.overlay.pressed_action
+            self.overlay.pressed_action = None
+            if not action or self.overlay.action_at(event.pos) != action:
+                continue
             if action == "resume":
                 self.overlay.start_close()
+                return None
             elif action == "reset":
                 self.overlay.reset_to_defaults()
             elif action == "fullscreen":
                 self.overlay.toggle_fullscreen()
             elif action in ("Ayu", "Kappa"):
                 self.overlay.settings.set("dialogue_font", action)
-            else:
-                self.overlay.begin_drag(event.pos)
         return None
 
     def _clear_held_direction(self):

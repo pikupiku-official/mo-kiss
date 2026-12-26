@@ -15,7 +15,7 @@ class DayScheduleScreen(SubsystemBase):
     PAGE_ROWS = 8
 
     def __init__(self, screen, game_date, options, has_required, *, fixed=False, selection=None,
-                 first_day=True):
+                 first_day=True, preload=None):
         super().__init__(screen)
         self.canvas = ClassicCanvas(screen)
         self.date_text = game_date.strftime("%Y/%m/%d")
@@ -23,6 +23,10 @@ class DayScheduleScreen(SubsystemBase):
         self.has_required = has_required
         self.fixed = fixed
         self.card = DateCard(game_date, first_day) if fixed else None
+        self.preload = preload
+        self.preload_file = None
+        self.preload_percent = 0
+        self.prepared = None
         self.checked = {key for key, _ in options}
         self.focus = 0
         self.top = 0
@@ -43,16 +47,18 @@ class DayScheduleScreen(SubsystemBase):
         for event in events:
             if event.type == pygame.QUIT:
                 return "quit"
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+                return "show_option"
+            if self.card:
+                continue
             if event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
-                    return "show_option"
-                if event.key in (pygame.K_UP, pygame.K_DOWN) and not self.fixed:
+                if event.key in (pygame.K_UP, pygame.K_DOWN):
                     self._move_focus(1 if event.key == pygame.K_DOWN else -1)
                 if event.key in ENTER_KEYS and not getattr(event, "repeat", False):
                     result = self._activate(self.focus)
                     if result is not None:
                         return result
-            elif event.type == pygame.MOUSEWHEEL and not self.fixed:
+            elif event.type == pygame.MOUSEWHEEL:
                 self._scroll_to(self.top - event.y * 3)
             elif event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP) and event.button == 1:
                 hit = self._target_at(self.canvas.point(event.pos))
@@ -65,8 +71,9 @@ class DayScheduleScreen(SubsystemBase):
                         result = self._activate(hit)
                         if result is not None:
                             return result
-        if self.card and self.card.tick() and self.pressed is None:
-            return self._activate(0)
+        if self.card and self.card.tick():
+            self.card.stop()
+            return BeginDay(())
         return None
 
     def _move_focus(self, delta):
@@ -80,9 +87,6 @@ class DayScheduleScreen(SubsystemBase):
         self.top = max(0, min(top, len(self.options) - self.PAGE_ROWS))
 
     def _activate(self, target):
-        if self.card:
-            self.card.stop()
-            return BeginDay(())
         if target == "scroll_up" or target == "scroll_down":
             self._scroll_to(self.top + (1 if target == "scroll_down" else -1))
             return None
@@ -94,8 +98,6 @@ class DayScheduleScreen(SubsystemBase):
         return None
 
     def _target_at(self, pos):
-        if self.fixed:
-            return 0 if self.canvas.surface.get_rect().collidepoint(pos) else None
         if self.START.collidepoint(pos):
             return len(self.options)
         if not self.LIST.collidepoint(pos):
@@ -132,8 +134,24 @@ class DayScheduleScreen(SubsystemBase):
         if self.card:
             self.card.stop()
 
+        if self.preload is not None:
+            self.preload.close()
+            self.preload = None
+        self.prepared = None
+
     def update(self):
-        pass
+        # Keep Qt and SDL initialization on the main thread. Image workers
+        # continue decoding between frames while the date animates.
+        if self.preload is None:
+            return
+        try:
+            self.preload_file, self.preload_percent = next(self.preload)
+        except StopIteration as done:
+            self.prepared = done.value
+            self.preload = None
+        except Exception as exc:
+            print(f"Date preload failed, retrying at scene change: {exc}")
+            self.preload = None
 
     def render(self):
         canvas = self.canvas

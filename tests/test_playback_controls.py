@@ -8,6 +8,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import pygame
 import pytest
 
+from core.config import CHOICE_HIGHLIGHT_COLOR
 from dialogue import controller2
 from dialogue.text_renderer import TextRenderer
 
@@ -86,6 +87,6 @@ def test_active_button_is_visible_and_scaled_surfaces_are_reused(monkeypatch):
     monkeypatch.setattr(controller2, "get_ui_button_positions", lambda screen: {"auto": (10, 10), "skip": (100, 10)})
     controller2.draw_playback_controls(gs, screen)
     cached = gs["_playback_button_surfaces"]["skip"][1]
-    assert screen.get_at((98, 10))[:3] == (255, 220, 110)
+    assert screen.get_at((98, 10))[:3] == CHOICE_HIGHLIGHT_COLOR
     controller2.draw_playback_controls(gs, screen)
     assert gs["_playback_button_surfaces"]["skip"][1] is cached

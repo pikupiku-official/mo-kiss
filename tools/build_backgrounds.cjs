@@ -233,7 +233,8 @@ async function build() {
   }
 }
 
-build().catch(error => {
+module.exports = { processBackground }
+if (require.main === module) build().catch(error => {
   console.error(error)
   process.exitCode = 1
 })

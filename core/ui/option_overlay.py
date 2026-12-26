@@ -39,15 +39,26 @@ _OPTION_ACTIONS = {
 }
 
 _SETTINGS_FRAME_DURATION_MS = 120
+_MIXER_INTRO = (
+    "父さんがアメリカに転勤する時に置いてった、\n"
+    "ＢＯＳＳの８チャンネルミキサー、ＢＸ－８００。",
+    "『使い倒しなさい』って言ってたのは、\n"
+    "確かパソコンの方だったよな・・・。",
+    "ま、つまみの位置、覚えとけばいいか。",
+)
+_MIXER_RETURN = "設定するか・・・"
 _SETTINGS_SOURCE_SIZE = (640, 480)
-_SETTINGS_FADER_X = (107, 193, 277, 361, 445)
-# Projected center of the switch, scale and label baseline for the three shots.
-_SETTINGS_SHOTS = ((358, 378, 640/1090, 441, 480),
-                   (421, 342, 640/817, 426, 480),
-                   (529, 277, 1, 383, 456))
-_SETTINGS_FADER_TOP_Y = 230
-_SETTINGS_FADER_BOTTOM_Y = 327
-_SETTINGS_KNOB_SIZE = (40, 52)
+# The five rails spread slightly toward the viewer in each photograph.
+# Store leftmost and rightmost cap centers at both ends of travel.
+_SETTINGS_SHOTS = (
+    ((113, 293, 347), (109, 292, 402), 0.47, (54, 352)),
+    ((114, 329, 328), (111, 329, 393), 0.56, (41, 338)),
+    ((123, 376, 302), (120, 377, 378), 0.66, (33, 319)),
+    ((153, 462, 265), (149, 464, 357), 0.81, (35, 292)),
+    ((201, 589, 212), (199, 594, 326), 1, (47, 252)),
+)
+_SETTINGS_FADER_TOP_Y = _SETTINGS_SHOTS[-1][0][2]
+_SETTINGS_FADER_BOTTOM_Y = _SETTINGS_SHOTS[-1][1][2]
 _SETTINGS_KEYS = (
     "master_volume",
     "music_volume",
@@ -178,56 +189,63 @@ class SettingsFaderOverlay:
         self.screen = screen
         self.settings = get_settings_manager()
         self.fullscreen_callback = fullscreen_callback
-        self._opened_at_ms = pygame.time.get_ticks()
-        self._closing_started_at_ms = None
+        from core.ui.pixel_text import PixelText
+        self._labels = PixelText()
         self.dragging_fader = None
+        self._grab_offset = 0
         self.hovered_action = None
-        self._frames = self._load_frames()
-        self._knob = self._load_knob()
-        self._switch = pygame.image.load(os.path.join(
-            get_project_root(), "images", "UI", "setting", "switch_on.png"
-        )).convert_alpha()
-        from core.ui.classic import system_pixel_font
-        self._label_font = system_pixel_font(16)
-        self._small_font = system_pixel_font(14)
-        self._shadow = pygame.mask.from_surface(self._knob).to_surface(
-            setcolor=(0, 0, 0, 113), unsetcolor=(0, 0, 0, 0))
-
-    def _load_frames(self):
+        self.pressed_action = None
         setting_dir = os.path.join(get_project_root(), "images", "UI", "setting")
-        frames = []
-        for index in range(3):
-            path = os.path.join(setting_dir, f"fader{index}.png")
-            try:
-                frames.append(pygame.image.load(path).convert_alpha())
-            except Exception:
-                fallback = pygame.Surface(_SETTINGS_SOURCE_SIZE)
-                fallback.fill((28, 28, 28))
-                frames.append(fallback)
-        return frames
 
-    def _load_knob(self):
-        path = os.path.join(
-            get_project_root(), "images", "UI", "setting", "button.png"
-        )
-        try:
-            image = pygame.image.load(path).convert_alpha()
-            # Snap subpixel coverage from the Cycles film to a binary cutout.
-            alpha = pygame.surfarray.pixels_alpha(image)
-            alpha[:] = (alpha >= 128) * 255
-            del alpha
-        except Exception:
-            image = pygame.Surface(_SETTINGS_KNOB_SIZE, pygame.SRCALPHA)
-            image.fill((24, 24, 24))
-        return image
+        def load(name):
+            return pygame.image.load(os.path.join(setting_dir, name + ".png"))
+
+        self._frames = [load(f"fader{i}").convert() for i in range(len(_SETTINGS_SHOTS))]
+        self._switch = load("switch_on").convert()
+        self._knob = load("button").convert_alpha()
+        self._shadow = pygame.mask.from_surface(self._knob).to_surface(
+            setcolor=(0, 0, 0, 134), unsetcolor=(0, 0, 0, 0))
+        from dialogue.text_renderer import TextRenderer
+        self._intro = TextRenderer(self._frames[0].copy())
+        self._intro.enable_win95()
+        self._intro.enable_date_display(False)
+        self._intro.set_char_delay(self.settings.text_delay_ms())
+        self._paragraphs = iter((_MIXER_RETURN,) if self.settings.get("mixer_intro_seen") else _MIXER_INTRO)
+        self._begin_paragraph(next(self._paragraphs))
+        self._opened_at_ms = None
+        self._closing_started_at_ms = None
+
+    def _begin_paragraph(self, text):
+        self._intro.set_dialogue(text, monologue=True)
+        # Start with the first glyph on the transition frame.
+        self._intro.last_char_time -= self._intro.char_delay
+
+    @property
+    def awaiting_intro(self):
+        return self._opened_at_ms is None and not self.is_closing
+
+    def advance_intro(self):
+        if not self.awaiting_intro:
+            return
+        if self._intro.is_displaying():
+            self._intro.skip_text()
+            return
+        paragraph = next(self._paragraphs, None)
+        if paragraph is not None:
+            self._begin_paragraph(paragraph)
+            return
+        if not self.settings.get("mixer_intro_seen"):
+            self.settings.set("mixer_intro_seen", True)
+        # The wide shot has already been held for the player's input.
+        self._opened_at_ms = pygame.time.get_ticks() - _SETTINGS_FRAME_DURATION_MS
 
     @property
     def is_opening(self):
-        return (
-            self._closing_started_at_ms is None
-            and pygame.time.get_ticks() - self._opened_at_ms
-            < len(self._frames) * _SETTINGS_FRAME_DURATION_MS
-        )
+        if self._opened_at_ms is None:
+            return self.awaiting_intro
+        return not self.is_closing and (
+            pygame.time.get_ticks() - self._opened_at_ms
+            < len(self._frames) * _SETTINGS_FRAME_DURATION_MS)
 
     @property
     def is_closing(self):
@@ -235,8 +253,16 @@ class SettingsFaderOverlay:
 
     def start_close(self):
         if self._closing_started_at_ms is None:
-            self.dragging_fader = None
-            self._closing_started_at_ms = pygame.time.get_ticks()
+            self.end_drag()
+            self.pressed_action = None
+            now = pygame.time.get_ticks()
+            # Reverse from the current shot when dismissed mid-zoom.
+            current = self._frame_index(now)
+            remaining = len(self._frames) - 1 - current
+            if self.awaiting_intro:
+                # Don't flash the undimmed wide shot when cancelling narration.
+                remaining = len(self._frames)
+            self._closing_started_at_ms = now - remaining * _SETTINGS_FRAME_DURATION_MS
 
     def is_close_animation_finished(self):
         if self._closing_started_at_ms is None:
@@ -250,10 +276,16 @@ class SettingsFaderOverlay:
         if self.is_opening or self.is_closing:
             return False
         source_x, source_y = self._to_source_pos(pos)
-        for index, center_x in enumerate(_SETTINGS_FADER_X):
-            if abs(source_x - center_x) <= 24 and 204 <= source_y <= 352:
+        for index, center_x in enumerate(self._rail_centers(-1, source_y)):
+            if abs(source_x - center_x) <= 26 and 178 <= source_y <= 349:
                 self.dragging_fader = index
-                self.drag_to(pos)
+                value = self.settings.get(_SETTINGS_KEYS[index])
+                center = _SETTINGS_FADER_BOTTOM_Y - value * (
+                    _SETTINGS_FADER_BOTTOM_Y - _SETTINGS_FADER_TOP_Y)
+                self._grab_offset = source_y - center
+                if abs(self._grab_offset) > 28:
+                    self._grab_offset = 0
+                    self.drag_to(pos)
                 return True
         return False
 
@@ -262,7 +294,7 @@ class SettingsFaderOverlay:
             return
         _, source_y = self._to_source_pos(pos)
         value = (
-            _SETTINGS_FADER_BOTTOM_Y - source_y
+            _SETTINGS_FADER_BOTTOM_Y - source_y + self._grab_offset
         ) / (_SETTINGS_FADER_BOTTOM_Y - _SETTINGS_FADER_TOP_Y)
         value = max(0.0, min(1.0, value))
         key = _SETTINGS_KEYS[self.dragging_fader]
@@ -301,65 +333,80 @@ class SettingsFaderOverlay:
 
     def render_overlay(self):
         from core.ui.classic import ClassicCanvas
-        source = self._current_frame()
-        frame = source.copy()
-        self._render_controls(frame, self._frames.index(source))
+        shot = self._frame_index(pygame.time.get_ticks())
+        frame = self._frames[shot].copy()
+        self._render_controls(frame, shot)
+        if self._opened_at_ms is None:
+            self._intro.screen = frame
+            self._intro.update()
+            self._intro.render()
         self.screen.blit(ClassicCanvas.scale_for_stage(frame, self.screen.get_size()), (0, 0))
 
-    def _current_frame(self):
-        if self._closing_started_at_ms is not None:
-            elapsed = pygame.time.get_ticks() - self._closing_started_at_ms
-            index = min(elapsed // _SETTINGS_FRAME_DURATION_MS, 2)
-            return self._frames[2 - index]
-        elapsed = pygame.time.get_ticks() - self._opened_at_ms
-        index = min(elapsed // _SETTINGS_FRAME_DURATION_MS, 2)
-        return self._frames[index]
+    def _frame_index(self, now):
+        last = len(self._frames) - 1
+        if self.is_closing:
+            elapsed = now - self._closing_started_at_ms
+            return max(0, last - elapsed // _SETTINGS_FRAME_DURATION_MS)
+        if self.awaiting_intro:
+            return 0
+        return min((now - self._opened_at_ms) // _SETTINGS_FRAME_DURATION_MS, last)
+
+    @staticmethod
+    def _rail_centers(shot, y):
+        top, bottom, _, _ = _SETTINGS_SHOTS[shot]
+        t = max(0, min(1, (y - top[2]) / (bottom[2] - top[2])))
+        left = top[0] + (bottom[0] - top[0]) * t
+        right = top[1] + (bottom[1] - top[1]) * t
+        return tuple(round(left + (right - left) * i / 4) for i in range(5))
 
     def _render_controls(self, frame, shot):
-        switch_x, switch_y, scale, tape_y, bottom = _SETTINGS_SHOTS[shot]
-        ink = (34, 23, 16)
-
-        def stamp(image, center):
-            if scale != 1:
-                image = pygame.transform.scale(image, (round(image.get_width()*scale),
-                                                       round(image.get_height()*scale)))
-            frame.blit(image, image.get_rect(center=center))
-
-        def project(x, y):
-            return round(switch_x + (x-529)*scale), round(switch_y + (y-277)*scale)
-
+        from core.config import CHOICE_HIGHLIGHT_COLOR
+        top, bottom, scale, switch = _SETTINGS_SHOTS[shot]
         if self.settings.get("fullscreen"):
-            stamp(self._switch, project(529, 267))
-        names = ("全体音量", "音楽", "効果音", "ボイス", "文字速度", "全画面")
-        for index, (x, key) in enumerate(zip((*_SETTINGS_FADER_X, 529), (*_SETTINGS_KEYS, "fullscreen"))):
-            value = float(self.settings.get(key))
-            stamp(self._label_font.render(names[index], False, ink), (project(x, 277)[0], tape_y))
-            color = (255, 213, 99) if self.dragging_fader == index else (157, 255, 207)
-            stamp(self._small_font.render(self._display_value(index, value), False, color),
-                  project(x, 176))
-            if key == "fullscreen":
-                continue
-            y = round(_SETTINGS_FADER_BOTTOM_Y - value * (
-                _SETTINGS_FADER_BOTTOM_Y - _SETTINGS_FADER_TOP_Y
-            ))
-            stamp(self._shadow, project(x+4, y+5))
-            stamp(self._knob, project(x, y+1))
+            area = pygame.Rect(0, shot * 84, 64, 84)
+            frame.blit(self._switch, (switch[0] - 32, switch[1] - 42), area)
 
-        if shot != 2:
+        for i, key in enumerate(_SETTINGS_KEYS):
+            y = round(bottom[2] - self.settings.get(key) * (bottom[2] - top[2]))
+            x = self._rail_centers(shot, y)[i]
+            # The white stripe is the anchor, not the center of the plastic body.
+            area = pygame.Rect(i * 64, shot * 72, 64, 72)
+            dest = pygame.Rect(0, 0, 64, 72)
+            dest.center = x, y
+            frame.blit(self._shadow, dest.move(round(4*scale), round(6*scale)), area)
+            frame.blit(self._knob, dest, area)
+
+        if shot != len(self._frames) - 1 or self.is_opening or self.is_closing:
             return
-        stamp(self._small_font.render("会話書体", False, ink), (201, bottom))
+
+        def caption(text, x, y, color=(255, 255, 255), size=16):
+            image = self._labels.label(text, size=size, color=color)
+            frame.blit(image, image.get_rect(center=(x, y)))
+
+        highlight = CHOICE_HIGHLIGHT_COLOR
+        paper = (255, 255, 255)
+        names = ("全体音量", "音楽", "効果音", "ボイス", "文字速度", "全画面")
+        centers = self._rail_centers(shot, bottom[2])
+        for i, (x, key) in enumerate(zip((*centers, switch[0]), (*_SETTINGS_KEYS, "fullscreen"))):
+            active = self.dragging_fader == i or (i == 5 and self.hovered_action == "fullscreen")
+            caption(names[i], x, 389, highlight if active else paper)
+            caption(self._display_value(i, self.settings.get(key)), x, 411,
+                    highlight if active else paper, 14)
+
+        caption("会話書体", 192, 456)
         for action, rect in self._choice_rects():
             if action == "fullscreen":
                 continue
-            color = (158, 36, 9) if self.hovered_action == action else ink
+            hover = self.hovered_action == action
+            color = highlight if hover else paper
+            x, y = rect.center
+            if action == self.pressed_action:
+                y += 2
             if action in ("Ayu", "Kappa"):
                 selected = self.settings.get("dialogue_font") == action
-                stamp(self._label_font.render(action, False, color), (rect.centerx, bottom))
-                if selected:
-                    pygame.draw.ellipse(frame, (166, 41, 16), rect.inflate(-9, -6), 2)
+                caption(("● " if selected else "○ ") + action, x, y, color)
             else:
-                label = "ゲームに戻る" if action == "resume" else "工場出荷時の設定に戻す"
-                stamp(self._label_font.render(label, False, color), (rect.centerx, bottom))
+                caption("［戻る］" if action == "resume" else "［初期設定に戻す］", x, y, color)
 
     @staticmethod
     def _display_value(index, value):
@@ -380,11 +427,11 @@ class SettingsFaderOverlay:
     @staticmethod
     def _choice_rects():
         return (
-            ("fullscreen", pygame.Rect(499, 229, 60, 94)),
-            ("resume", pygame.Rect(16, 439, 134, 33)),
+            ("fullscreen", pygame.Rect(18, 215, 56, 74)),
+            ("resume", pygame.Rect(15, 439, 90, 33)),
             ("Ayu", pygame.Rect(240, 439, 66, 33)),
             ("Kappa", pygame.Rect(310, 439, 78, 33)),
-            ("reset", pygame.Rect(410, 439, 216, 33)),
+            ("reset", pygame.Rect(445, 439, 166, 33)),
         )
 
     def _to_source_pos(self, pos):

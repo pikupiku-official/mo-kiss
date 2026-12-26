@@ -1,31 +1,33 @@
-﻿"""Blender 5: blender -b --factory-startup -P tools/bake_settings.py
-Dimensions in drawing units (1 unit = 1 pixel at the faceplate in shot 3).
+"""Blender 5: blender -b --factory-startup -P tools/bake_settings.py
+Dimensions in drawing units (1001 units across the 325 mm faceplate).
 """
-import math
 from math import sin, cos, radians, pi
 from pathlib import Path
 import random
-import sys
+from cycles import osl
 
 import bpy
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT / "images/UI/setting"
+OUT = ROOT / "outputs/bx800"
+OUT.mkdir(parents=True, exist_ok=True)
 random.seed(19)
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
+# BX-800: 325 x 236 x 76 mm including feet and knobs.
+scene.unit_settings.system = 'METRIC'
+scene.unit_settings.scale_length = .325 / 1001
+scene.unit_settings.length_unit = 'MILLIMETERS'
 scene.render.engine = 'CYCLES'
 scene.render.resolution_percentage = 100
 scene.render.resolution_x = 640
 scene.render.resolution_y = 480
-scene.cycles.samples = 128
+scene.cycles.samples = 64
 scene.cycles.use_denoising = False
 scene.cycles.max_bounces = 3
 scene.cycles.use_adaptive_sampling = False
-scene.cycles.pixel_filter_type = 'GAUSSIAN'
-scene.cycles.filter_width = .01
-scene.render.filter_size = .01
+scene.cycles.pixel_filter_type = 'BOX'
 scene.render.image_settings.file_format = 'PNG'
 scene.render.image_settings.color_mode = 'RGBA'
 prefs = bpy.context.preferences.addons['cycles'].preferences
@@ -57,15 +59,12 @@ def finish(name, rgb, rough=.42, metal=0, grain=0, glow=0):
         tex.inputs['Detail'].default_value = 4
         mapping = nodes.new('ShaderNodeVectorMath')
         mapping.operation = 'MULTIPLY'
-        mapping.inputs[1].default_value = (.011, .29, .09) if grain == 2 else (.71,)*3
+        mapping.inputs[1].default_value = (.52,)*3
         link(nodes.new('ShaderNodeNewGeometry').outputs['Position'], mapping.inputs[0])
-        if grain == 2:
-            tex.inputs['Distortion'].default_value = 1.7
-            mapping.inputs[1].default_value = (.019, .20, .09)
         link(mapping.outputs[0], tex.inputs[0])
         ramp = nodes.new('ShaderNodeValToRGB')
         for el, pos, mult in zip(ramp.color_ramp.elements, (.29, .71),
-                                 (.35, 1.4) if grain == 2 else (.62, 1.3)):
+                                 (.37, 1.63)):
             el.position = pos
             el.color = (*(c*mult for c in rgb), 1)
         link(tex.outputs[0], ramp.inputs[0])
@@ -78,20 +77,17 @@ def finish(name, rgb, rough=.42, metal=0, grain=0, glow=0):
     return mat
 
 
-paint = finish('Powder coated charcoal', (.023,.031,.033), .62, .14, 1)
+paint = finish('Powder coated charcoal', (.034,.036,.037), .48, .22, 1)
 rubber = finish('Black rubber', (.009,.010,.011), .54)
 plastic = finish('ABS', (.019,.021,.022), .32)
 slot = finish('Aperture', (.002,)*3, .95)
 steel = finish('Nickel', (.55,.54,.49), .23, .93)
 ivory = finish('Silk screen', (.83,.80,.66), .62)
-paper = finish('Masking tape', (.85,.679,.406), .83, 0, 1)
-ink = finish('Marker', (.019,.013,.009), .88)
 red = finish('Rocker', (.49,.018,.006), .27)
 led = finish('Pilot', (1,.034,.003), .22, 0, 3)
-glass = finish('Smoked acrylic', (.002,.011,.009), .52)
 caps = [finish(label, color, .34) for label,color in zip(
     ['Trim','High','Low','Aux','Pan'],
-    [(.94,.165,.009),(.92,.61,.026),(.92,.61,.026),(.25,.57,.075),(.028,.35,.58)])]
+    [(.94,.165,.009),(.92,.61,.026),(.92,.61,.026),(.32,.58,.09),(.054,.38,.58)])]
 parts = {}
 group = scene.collection
 
@@ -132,7 +128,6 @@ def disc(x,y,z,d,h,mat,r=0,n=32):
 
 bold = bpy.data.fonts.load('C:/Windows/Fonts/arialbd.ttf')
 narrow = bpy.data.fonts.load('C:/Windows/Fonts/arialnb.ttf')
-jp = bpy.data.fonts.load('C:/Windows/Fonts/yumindb.ttf')
 
 
 def mark(x,y,z,string,size,mat=ivory,font=bold,angle=0):
@@ -154,159 +149,245 @@ def collection(name):
     return col
 
 
-group = collection('Oak worktop')
-for i in range(-6,7):
-    stain = random.uniform(.8,1.1)
-    oak = finish('Oak', (.38*stain,.154*stain,.047*stain), .49, 0, 2)
-    solid(444,i*173+36,-91,1800,172,22,oak,2)
-group = collection('Chassis')
-solid(464,30,-42,834,692,67,rubber,8)
-solid(464,29,-8,836,692,16,paint,4)
-for x in (48,880):
-    solid(x,30,-35,15,695,80,plastic,4)
-    for y in (-289,349):
-        disc(x,y,5,11,3,steel,1)
-        for a in (30,120):
-            solid(x,y,6.6,8,1.8,.4,slot,angle=a)
-for x in (64,150,235,319,403,487,571,655,739):
-    solid(x,27,.15,1.3,680,.3,rubber)
-for i,x in enumerate((107,193,277,361,445,529,613,697)):
-    group = collection(f'Input {i+1}')
-    mark(x,-299,.3,'CHANNEL  '+str(i+1),10)
-    mark(x,-273,.3,str(i+1),35)
-    solid(x,-249,1,21,11,3,plastic,1)
-    solid(x,-249,3,14,6,3,red if i else led,1)
-    mark(x,-236,.3,'OVERLOAD',9)
-    for j,y in enumerate((-194,-116,-38,40,118)):
-        a = random.choice((-36,0,25,-15,0,8))
-        disc(x,y,1,44,3,rubber,1)
-        disc(x,y,12,37,22,plastic,2)
-        disc(x,y,22,31,6,caps[j],1.6)
-        for k in range(16):
-            t = 2*pi*k/16
-            disc(x+18*cos(t),y+18*sin(t),13,2.3,17,rubber,.45,8)
-        for k in range(-5,6):
-            t = radians(k*27)
-            disc(x+27*sin(t),y-27*cos(t),.24,3 if k==0 else 2,.4,ivory,n=10)
-        for off in (-8,-5,5,8):
-            solid(x+off*cos(radians(a)),y-off*sin(radians(a)),25.2,1.1,22,.6,plastic,.25,a)
-        solid(x-7*sin(radians(a)),y-7*cos(radians(a)),25.5,3,16,1,slot,.35,a)
-        mark(x,y+30,.3,('GAIN','TREBLE','BASS','EFFECT','PAN')[j],10)
-    if i < 6:
-        solid(x,176,1,63,24,3,plastic,1)
-        solid(x,176,2.6,57,19,1,glass,.4)
-    else:
-        mark(x,176,.4,'MONITOR',11)
-        cy = 314 if i == 6 else 262
-        solid(x,cy,9,36,48,16,plastic,3)
-        for dy in (-19,-15,-11,-7,7,11,15,19):
-            solid(x,cy+dy,17,33,2.7,3,plastic,1)
-        solid(x,cy,17,35,3,1,ivory,.35)
-    if i == 5:
-        solid(x,278,1,58,91,5,rubber,2)
-        solid(x,278,4,52,85,7,plastic,3)
-        solid(x,278,8,43,76,3,slot,1)
-        mark(x,217,.4,'ON',14)
-        mark(x,339,.4,'OFF',14)
-        continue
-    solid(x,279,.3,19,139,.5,rubber)
-    solid(x,279,.7,10,132,.6,slot)
-    for k in range(21):
-        y = 230+97*k/20
-        for sign in (-1,1):
-            solid(x+sign*18,y,.38,12 if k%2==0 else 6,1.35,.55,ivory)
-            if k%10==0:
-                mark(x+sign*31,y,.5,str(10-k//2),13,ivory,narrow)
-    mark(x,358,.5,'VOLUME' if i!=4 else 'SPEED',10)
-group = collection('Monitor bus')
-mark(806,-266,.3,'MX-8',48)
-mark(806,-237,.3,'STEREO MIXER',17,caps[4])
-for y in range(-198,80,20):
-    solid(805,y,4,124,14,13,plastic,2)
-solid(805,-68,11,115,64,8,rubber,3)
-for row in range(2):
-    for i in range(10):
-        solid(760+i*10,-87+26*row,16,7,9,3,led if i<4-row else red,1)
-mark(805,-47,16,'-20   -10    -6    -3     0    +3',10)
-for x in (779,833):
-    disc(x,120,4,35,9,plastic,2)
-    disc(x,120,10,24,9,steel,1,6)
-    disc(x,120,15,14,3,slot)
-    mark(x,150,.4,'PHONES',10)
-    solid(x,279,1,11,130,2,slot)
-    solid(x,300,8,34,46,16,plastic,3)
-    solid(x,300,16,34,3,1,caps[0])
-mark(805,358,.5,'MASTER',12)
-group = collection('Tape labels')
-lettering = collection('Tape lettering')
-for x,label in zip((107,193,277,361,445,529),('全体音量','音楽','効果音','ボイス','文字速度','全画面')):
-    a = random.uniform(-2,2)
-    solid(x,385,1,80,36,1.5,paper,.55,a)
-    obj = mark(x,385,2,label,24,ink,jp,a)
-    group.objects.unlink(obj)
-    lettering.objects.link(obj)
-for x,width,a in ((83,134,1.4),(276,230,-1),(518,216,1.2)):
-    solid(x,445,-79,width,34,1.7,paper,.6,a)
+# The source texture is CC0, https://polyhaven.com/a/wood_table_large
+group = collection('Wood table')
+wood = finish('Varnished timber', (.35,.12,.04), .55)
+nodes, link = wood.node_tree.nodes, wood.node_tree.links.new
+texture = nodes.new('ShaderNodeTexImage')
+texture.image = bpy.data.images.load(str(ROOT/'outputs/wood_table_large_diff_2k.jpg'))
+texture.image.pack()
+texture.interpolation = 'Closest'
+link(nodes.new('ShaderNodeTexCoord').outputs['Generated'],texture.inputs[0])
+link(texture.outputs[0],nodes.get('Principled BSDF').inputs['Base Color'])
+solid(530,0,-211,2020,2020,46,wood)
 
-group = collection('Power switch')
+def cord(points, radius):
+    curve = bpy.data.curves.new('Cable','CURVE')
+    curve.dimensions = '3D'
+    curve.bevel_depth = radius
+    curve.bevel_resolution = 3
+    path = curve.splines.new('BEZIER')
+    path.bezier_points.add(len(points)-1)
+    for point,(x,y,z) in zip(path.bezier_points,points):
+        point.co = (x,-y,z)
+        point.handle_left_type = point.handle_right_type = 'AUTO'
+    place(curve,'Cable',0,0,0,rubber)
+
+
+group = collection('BOSS BX-800')
+solid(599.5,11.5,-90,996,724,168,plastic,7)
+solid(599.5,11.5,-13,1001,727,26,paint,4)
+for x in (140,1059):
+    for y in (-302,332):
+        disc(x,y,-181,51,14,rubber,3)
+cord([(1009,-336,-84),(1013,-387,-84),(985,-473,-155),(789,-510,-180),
+      (628,-580,-180),(592,-770,-180)],7)
+# Rear panel sockets and switches.
+for x in (164,217,270,323,376,429,482,535,611,666,727,781):
+    obj = disc(x,-356,-65,36,10,steel,1,6)
+    obj.rotation_euler.x = pi/2
+    obj = disc(x,-362,-65,22,4,slot)
+    obj.rotation_euler.x = pi/2
+solid(1046,-356,-55,52,12,29,plastic,2)
+for x in (212,296,380,464,548,632,716,795):
+    solid(x,44,.21,3,660,.4,rubber)
+    solid(x+2,44,.25,1,660,.5,paint)
+for x,label in zip((611,666,727,781,1036),
+                   ('SEND','RETURN','LEFT','RIGHT','POWER')):
+    mark(x,-327,.3,label,11)
+    mark(x,-339,.3,'^',14)
+mark(640,-314,.3,'--- EFFECT ---',11)
+mark(752,-314,.3,'--- OUTPUT ---',11)
+
+
+def rotary(x,y,j,a):
+    disc(x,y,1,45,3,rubber,1)
+    disc(x,y,22,37,42,plastic,2)
+    disc(x,y,43,32,5,caps[j],1.2)
+    for k in range(16):
+        t = 2*pi*k/16
+        disc(x+18*cos(t),y+18*sin(t),23,2.3,32,rubber,.45,8)
+    for k in range(-5,6):
+        t = radians(k*27)
+        disc(x+28*sin(t),y-28*cos(t),.24,3,.4,ivory,n=10)
+    for off in (-9,-6,6,9):
+        solid(x+off*cos(radians(a)),y-off*sin(radians(a)),45.5,1,21,.55,plastic,.2,a)
+    solid(x-7*sin(radians(a)),y-7*cos(radians(a)),45.5,3,15,1,slot,.35,a)
+
+
+def rail(x, label, resting=None, stripe=ivory):
+    solid(x,283,.25,34,140,.5,rubber)
+    solid(x,283,.6,9,136,.6,slot)
+    for k in range(21):
+        y = 235+100*k/20
+        for sign in (-1,1):
+            solid(x+sign*21,y,.38,11 if k%2==0 else 6,1.5,.55,ivory)
+            if k%10==0:
+                mark(x+sign*32,y,.5,str(10-k//2),13,ivory,narrow)
+    mark(x,362,.5,label,11)
+    if resting is not None:
+        cap(x,resting,stripe)
+
+
+def cap(x,y,stripe):
+    solid(x,y,10,37,46,18,plastic,3)
+    for dy in (-19,-14,-9,9,14,19):
+        solid(x,y+dy,19,35,4,4,plastic,1.4)
+    solid(x,y,19,36,3,1,stripe,.35)
+
+
+for i,x in enumerate((166,250,334,418,502,586,670,754)):
+    group = collection(f'Input {i+1}')
+    label_x = 164 + i*53
+    mark(label_x,-327,.3,'CHANNEL '+str(i+1),10,ivory,narrow)
+    mark(label_x,-339,.3,'^',14)
+    mark(x,-300,.3,str(i+1),39).scale.x = 1.5
+    solid(x,-271,1,23,13,3,plastic,1)
+    solid(x,-271,3,16,7,3,red,1)
+    mark(x,-254,.3,'OVERLOAD',11)
+    for j,y in enumerate((-207,-122,-37,48,133)):
+        a = random.choice((30,40,45)) if j in (0,3) else random.choice((-6,0,0,0,7))
+        rotary(x,y,j,a)
+        mark(x,y+34,.3,('GAIN','TREBLE','BASS','EFFECT','PANPOT')[j],11)
+        ends = (('LINE','MIC'),('-10','+10'),('-10','+10'),('0','10'),('L','R'))[j]
+        for dx,text in zip((-25,25),ends):
+            mark(x+dx,y+25,.3,text,9)
+    rail(x,'VOLUME',None if i<5 else (335,287,335)[i-5])
+
+group = collection('Stereo output')
+for y in (-294,-271):
+    solid(812,y,.2,24,2,.4,ivory)
+for x in (801,823):
+    solid(x,-282,.2,2,24,.4,ivory)
+disc(812,-283,.4,18,.4,ivory)
+disc(812,-283,.7,13,.4,paint)
+solid(804,-288,.9,3,14,.4,ivory)
+mark(883,-283,.3,'BOSS',38).scale.x = 1.22
+mark(1006,-283,.3,'BX-800',38).scale.x = 1.18
+mark(946,-255,.3,'8 CHANNEL STEREO MIXER',19,caps[4]).scale.x = 1.35
+for y in range(-215,70,32):
+    solid(946,y,7,305,27,15,plastic,2)
+solid(938,-73,14,181,98,9,paint,2)
+for row in range(2):
+    y = -108+44*row
+    mark(861,y,19,'LR'[row],13)
+    for i,db in enumerate(('-20','-10','-6','-3','0','+3','+6')):
+        x = 880+i*21
+        solid(x,y,20,19,11,3,rubber,1)
+        solid(x,y,22,15,6,3,ivory if i<5 else caps[0],1)
+        mark(x,y+12,19,db,9)
+mark(996,-33,19,'POWER',10)
+solid(996,-11,16,17,6,4,led,1)
+for x,label,j in ((855,'EFFECT',3),(940,'PHONES',0)):
+    rotary(x,133,j,22)
+    mark(x,165,.3,label,10)
+    rail(x,'LEFT' if x==855 else 'RIGHT',335,caps[0])
+disc(1022,125,4,43,9,plastic,2)
+disc(1022,125,10,35,9,steel,1,6)
+disc(1022,125,15,24,3,slot)
+solid(1022,154,.2,1.5,22,.4,ivory)
+solid(996,165,.2,53,1.5,.4,ivory)
+mark(1040,362,.5,'MASTER VOLUME',11)
+
+# Independent inline switch on the worktop. A 21 x 15 mm KCD1-style bezel.
+group = collection('Inline rocker housing')
+housing = group
+cord([(48,191,-152),(32,83,-173),(55,-33,-172),(9,-121,-177),(-220,-89,-174)],6)
+cord([(48,297,-158),(52,385,-173),(26,459,-175),(-200,570,-176)],6)
+solid(48,245,-154,81,121,68,plastic,13)
+for y in (184,306):
+    solid(48,y,-155,21,28,21,rubber,5)
+solid(48,245,-119,48,66,8,rubber,3)
+solid(48,245,-115,42,61,5,slot,2)
+for y in (200,290):
+    disc(48,y,-120,9,3,steel,1)
+    for a in (20,110):
+        solid(48,y,-118,7,1.7,.6,slot,angle=a)
 
 
 def rocker(on):
-    disc(552,217,1,10,2,plastic,1)
-    disc(552,217,3,6,3,led if on else rubber,1)
-    tilt = radians(-17 if on else 17)
-    for dy,z,w,h,d,mat,bevel in [(0,0,38,66,14,red,3),(-16,7,4,14,1,ivory,.3),
-                                  (16,7,14,14,1,ivory,.3),(16,7.6,9,9,1,red,.2)]:
-        obj = solid(529,278+dy*cos(tilt)+z*sin(tilt),16+z*cos(tilt)-dy*sin(tilt),
-                    w,h,d,mat,bevel,n=32 if w in (14,9) else 4)
+    tilt = radians(-18 if on else 18)
+    face = finish('Illuminated rocker',(.8,.046,.007),.26,0,1.6) if on else red
+    for dy,z,w,h,d,mat,r in [(0,0,36,54,14,face,3),(-13,7,3,12,1,ivory,.3),
+                             (13,7,13,13,1,ivory,.3),(13,7.6,8,8,1,face,.2)]:
+        obj = solid(48,245+dy*cos(tilt)+z*sin(tilt),-107+z*cos(tilt)-dy*sin(tilt),
+                    w,h,d,mat,r,n=32 if w in (13,8) else 4)
         obj.rotation_euler.x = tilt
 
 
+group = collection('Switch OFF')
 rocker(False)
 off_group = group
-group = collection('Switch depressed')
+group = collection('Switch ON')
 rocker(True)
 on_group = group
-on_group.hide_render = True
-on_group.hide_viewport = True
+on_group.hide_render = on_group.hide_viewport = True
+# Leave the switch visible past the left edge of the raised chassis in every shot.
+for assembly in (housing, off_group, on_group):
+    for part in assembly.objects:
+        part.location.x -= 36
 group = collection('Fader cap')
-solid(320,240,8,36,48,16,plastic,3)
-for i in (-19,-15,-11,-7,7,11,15,19):
-    solid(320,240+i,16,33,2.7,3,plastic,1)
-solid(320,240,16,35,3,1,ivory,.35)
+cap(320,240,ivory)
 slider = group
 slider.hide_render = slider.hide_viewport = True
 installed = collection('Faders - movable assemblies')
-for number, (x,y) in enumerate([(107,230),(193,264),(277,288),(361,249),(445,278)],1):
+for number,x in enumerate((166,250,334,418,502),1):
     handle = bpy.data.objects.new(f'Fader {number}', None)
     installed.objects.link(handle)
-    handle.location = (x,-y,1)
+    handle.location = (x,-(235 if number<5 else 285),0)
     for part in slider.objects:
         copy = part.copy()
         installed.objects.link(copy)
         copy.parent = handle
         copy.location -= Vector((320,-240,0))
+
 group = collection('Photography')
 camera = place(bpy.data.cameras.new('Copy stand'),'Camera',0,0,0)
-camera.data.type = 'ORTHO'
+# All paths through a given pixel use one primary ray. Secondary rays
+# still sample area lights and glossy reflections independently.
+cam = camera.data
+cam.type='CUSTOM'
+cam.custom_mode='INTERNAL'
+shader = bpy.data.texts.new('PointSample.osl')
+shader.write("""
+shader fixed_pixel(float span = 640.0, float w = 640.0, float h = 480.0,
+                   output point position = 0.0,
+                   output vector direction = 0.0,
+                   output color throughput = 1.0)
+{
+  point p = camera_shader_raster_position();
+  float step_size = span / w;
+  float x = (floor(p.x * w) + 0.5 - 0.5*w)*step_size;
+  float y = (floor(p.y * h) + 0.5 - 0.5*h)*step_size;
+  direction = normalize(vector(x,y,1200.0));
+}
+""")
+cam.custom_shader = shader
+if not osl.update_custom_camera_shader(cam, print):
+    raise RuntimeError("Cannot compile the pixel camera")
 camera.data.clip_end = 5000
 scene.camera = camera
-for x,y,z,power,size,color in [(-115,50,980,10600000,540,(1,.86,.69)),
-                                (935,148,620,3800000,510,(.79,.88,1))]:
+# Cool room light plus a small, near-camera flash. Keep the colour grade
+# common to all dialogue photos; the lighting is part of the original shot.
+for x,y,z,power,size,color in [(-85,-160,1020,5400000,470,(1,.91,.79)),
+                                (1020,113,720,2900000,500,(.68,.86,1)),
+                                (299,386,800,7000000,64,(.84,.95,1))]:
     data = bpy.data.lights.new('Softbox','AREA')
     data.energy = power
     data.shape = 'DISK'
     data.size = size
     data.color = color
     lamp = place(data,'Softbox',x,y,z)
-    lamp.rotation_euler = (Vector((395,-80,0))-lamp.location).to_track_quat('-Z','Y').to_euler()
+    lamp.rotation_euler = (Vector((465,-40,0))-lamp.location).to_track_quat('-Z','Y').to_euler()
 
 
 def shot(cx,cy,width,angle):
     a = radians(angle)
     camera.location = (cx,-cy-1200*sin(a),1200*cos(a))
     camera.rotation_euler.x = a
-    camera.data.ortho_scale = width
+    cam.cycles_custom["span"] = float(width)
+    cam.cycles_custom["w"] = float(scene.render.resolution_x)
+    cam.cycles_custom["h"] = float(scene.render.resolution_y)
 
 
 def render(name):
@@ -314,45 +395,31 @@ def render(name):
     bpy.ops.render.render(write_still=True)
 
 
-shot(320,240,640,9)
-if '--proof' in sys.argv:
-    scene.cycles.samples = 8
-    render(str(ROOT/'outputs/mixer_proof'))
-else:
-    scene.frame_end = 3
-    for frame, view in enumerate([(464,42,1090,5),(400,146,817,7),(320,240,640,9)],1):
-        shot(*view)
-        camera.keyframe_insert('location', frame=frame)
-        camera.keyframe_insert('rotation_euler', frame=frame)
-        camera.data.keyframe_insert('ortho_scale', frame=frame)
-    scene.frame_set(3)
-    bpy.context.preferences.filepaths.save_version = 0
-    bpy.ops.wm.save_as_mainfile(filepath=str(ROOT/'outputs/MX8.blend'))
-    lettering.hide_render = True
-    installed.hide_render = True
-    render('fader2')
-    on_group.hide_render = False
-    off_group.hide_render = True
-    scene.render.use_border = scene.render.use_crop_to_border = True
-    scene.render.border_min_x = 490/640
-    scene.render.border_max_x = 568/640
-    scene.render.border_min_y = 150/480
-    scene.render.border_max_y = 275/480
-    render('switch_on')
-    scene.render.use_border = False
-    on_group.hide_render = True
-    off_group.hide_render = False
-    scene.frame_set(2)
-    render('fader1')
-    scene.frame_set(1)
-    render('fader0')
-    for col in scene.collection.children:
-        col.hide_render = col not in (slider,group)
-    scene.render.film_transparent = True
-    scene.render.resolution_x = 40
-    scene.render.resolution_y = 52
-    camera.animation_data_clear()
-    camera.data.animation_data_clear()
-    shot(320,238.7,52,9)
-    render('button')
-
+# The last shot ends at the seam between channels 5 and 6.
+views = [(553,33,1230,10), (488,95,1025,11), (428,151,865,12),
+         (348,207,700,13), (269,260,552,14)]
+scene.frame_end = len(views)
+for frame, view in enumerate(views,1):
+    shot(*view)
+    camera.keyframe_insert('location', frame=frame)
+    camera.keyframe_insert('rotation_euler', frame=frame)
+    cam.keyframe_insert('cycles_custom["span"]', frame=frame)
+scene.frame_set(scene.frame_end)
+bpy.context.preferences.filepaths.save_version = 0
+bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'BX-800.blend'))
+installed.hide_render = True
+for index in range(len(views)):
+    scene.frame_set(index+1)
+    off_group.hide_render, on_group.hide_render = False,True
+    render(f'fader{index}')
+    off_group.hide_render, on_group.hide_render = True,False
+    render(f'on{index}')
+for col in scene.collection.children:
+    col.hide_render = col not in (installed,group)
+for part in installed.objects:
+    if part.type == 'EMPTY':
+        part.location.y = -285
+scene.render.film_transparent = True
+for index in range(len(views)):
+    scene.frame_set(index+1)
+    render(f'caps{index}')
