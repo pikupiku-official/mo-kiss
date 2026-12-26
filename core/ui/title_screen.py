@@ -19,19 +19,8 @@ class TitleScreen:
         
         # フォント設定（仮想画面基準のピクセル値を使用）
         self.title_font_size = TITLE_FONT_SIZE
-        try:
-            font_path = game_font_path()
-            if os.path.exists(font_path):
-                self.title_font = pygame.font.Font(font_path, self.title_font_size)
-                if self.debug:
-                    print(f"[TITLE] フォント読み込み成功: {font_path}")
-            else:
-                raise FileNotFoundError(f"フォントファイルが見つかりません: {font_path}")
-        except Exception as e:
-            if self.debug:
-                print(f"[TITLE] フォント読み込みエラー: {e}、システムフォントにフォールバック")
-            self.title_font = pygame.font.SysFont("msgothic", self.title_font_size)
-        
+        self.title_font = pygame.font.Font(game_font_path(), self.title_font_size)
+
         # 背景画像の読み込み
         self.background_image = None
         self.load_title_image()

@@ -28,6 +28,7 @@ from PyQt5.QtWidgets import (
     QSizePolicy,
 )
 
+from core.path_utils import game_font_family
 from core.config import (
     FONT_NAME_SIZE,
     FONT_TEXT_SIZE,
@@ -176,7 +177,7 @@ class FixedDialogueTextItem(QGraphicsTextItem):
         self._fixed_scale = 1.0
 
     def set_game_position(self, x, y, size, scale):
-        font = QFont("MS Gothic")
+        font = QFont(game_font_family())
         font.setPixelSize(round(size * scale))
         font.setLetterSpacing(QFont.AbsoluteSpacing, 2 * scale)
         self.setFont(font)
@@ -220,8 +221,8 @@ class DialogueGraphicsItem(QGraphicsItem):
         self.setData(3, dict(self.dialogue))
 
         self._name = str(self.dialogue.get("speaker") or "")
-        self._font_name = QFont("MS Gothic", FONT_NAME_SIZE)
-        self._font_text = QFont("MS Gothic", FONT_TEXT_SIZE)
+        self._font_name = QFont(game_font_family(), FONT_NAME_SIZE)
+        self._font_text = QFont(game_font_family(), FONT_TEXT_SIZE)
         self._bounds = QRectF(
             max(0, NAME_START_X - 16),
             max(0, TEXT_START_Y - TEXT_LINE_SPACING - 56),

@@ -519,13 +519,6 @@
         || null;
     }
 
-    fontUrl(fileName) {
-      if (typeof location !== "undefined" && (location.hostname === "localhost" || location.protocol === "capacitor:")) {
-        return `./fonts/${encodeURIComponent(fileName)}`;
-      }
-      return `${this.rawBase}fonts/${encodeURIComponent(fileName)}`;
-    }
-
     soundUrl(fileName, kind = "bgm") {
       const directory = kind === "se" ? "sounds/ses" : "sounds/bgms";
       const encoded = String(fileName || "").split("/").map(encodeURIComponent).join("/");
@@ -681,7 +674,6 @@
       this.assets = assets;
       this.canvas.width = VIRTUAL_WIDTH;
       this.canvas.height = VIRTUAL_HEIGHT;
-      this.fontReady = null;
       this.glyphCache = new Map();
       this.tintedTextBox = null;
     }
@@ -691,27 +683,6 @@
       canvas.width = Math.max(1, Math.ceil(width));
       canvas.height = Math.max(1, Math.ceil(height));
       return canvas;
-    }
-
-    async ready() {
-      if (this.fontReady) return this.fontReady;
-      this.fontReady = (async () => {
-        if (typeof FontFace === "undefined" || typeof document === "undefined") return;
-        const definitions = [
-          ["MokissText", "MPLUS1p-Medium.ttf", "500"],
-          ["MokissName", "MPLUS1p-Bold.ttf", "700"],
-          ["MokissDate", "MPLUS1p-Regular.ttf", "400"],
-        ];
-        for (const [family, file, weight] of definitions) {
-          const face = new FontFace(family, `url("${this.assets.fontUrl(file)}")`, { weight });
-          await face.load();
-          document.fonts.add(face);
-        }
-        await document.fonts.ready;
-      })().catch((error) => {
-        console.warn("プレビューフォントの読み込みに失敗しました", error);
-      });
-      return this.fontReady;
     }
 
     async preloadAllAssets(state) {
@@ -733,7 +704,11 @@
     }
 
     async draw(state) {
-      await this.ready();
+      // Wait before measuring or caching the first glyphs.
+      if (typeof document !== "undefined" && document.fonts) {
+        this.fontReady ??= document.fonts.load('16px "Mokiss Gothic"', "あ").catch(() => []);
+        await this.fontReady;
+      }
       await this.preloadAllAssets(state);
 
       const ctx = this.ctx;
@@ -847,27 +822,27 @@
       }
     }
 
-    font(family, size, weight) {
-      return `${weight || 500} ${size}px "${family}", "M PLUS 1p", sans-serif`;
+    font(size, weight) {
+      return `${weight || 500} ${size}px "Mokiss Gothic", monospace`;
     }
 
-    gridWidth(family = "MokissText", weight = 500) {
-      this.ctx.font = this.font(family, RENDER_CONFIG.fontSize, weight);
+    gridWidth(weight = 500) {
+      this.ctx.font = this.font(RENDER_CONFIG.fontSize, weight);
       return Math.floor(this.ctx.measureText("あ").width * RENDER_CONFIG.stretchFactor) + RENDER_CONFIG.charSpacing;
     }
 
-    renderGlyph(char, color, family = "MokissText", size = RENDER_CONFIG.fontSize, weight = 500) {
-      const key = `${char}|${color}|${family}|${size}|${weight}`;
+    renderGlyph(char, color, size = RENDER_CONFIG.fontSize, weight = 500) {
+      const key = `${char}|${color}|${size}|${weight}`;
       if (this.glyphCache.has(key)) return this.glyphCache.get(key);
       const probe = this.createCanvas(size * 2, RENDER_CONFIG.glyphHeight);
       const pctx = probe.getContext("2d");
-      pctx.font = this.font(family, size, weight);
+      pctx.font = this.font(size, weight);
       pctx.textBaseline = "top";
       const width = Math.max(1, Math.ceil(pctx.measureText(char).width + 3));
       const height = size === RENDER_CONFIG.fontSize ? RENDER_CONFIG.glyphHeight : Math.ceil(size * 1.2);
       probe.width = width;
       probe.height = height;
-      pctx.font = this.font(family, size, weight);
+      pctx.font = this.font(size, weight);
       pctx.textBaseline = "top";
       pctx.fillStyle = color;
       pctx.fillText(char, 0, 0);
@@ -884,9 +859,9 @@
       return output;
     }
 
-    drawEffectGlyph(char, x, y, color, family = "MokissText", size = RENDER_CONFIG.fontSize, weight = 500) {
-      const shadow = this.renderGlyph(char, "rgb(0,0,0)", family, size, weight);
-      const glyph = this.renderGlyph(char, color, family, size, weight);
+    drawEffectGlyph(char, x, y, color, size = RENDER_CONFIG.fontSize, weight = 500) {
+      const shadow = this.renderGlyph(char, "rgb(0,0,0)", size, weight);
+      const glyph = this.renderGlyph(char, color, size, weight);
       this.ctx.drawImage(shadow, x + RENDER_CONFIG.shadowOffsetX, y + RENDER_CONFIG.shadowOffsetY);
       this.ctx.drawImage(glyph, x, y);
     }
@@ -930,7 +905,7 @@
     drawRuby(text, x, y, spanWidth, color) {
       const chars = [...String(text || "")];
       if (!chars.length) return;
-      this.ctx.font = this.font("MokissText", RENDER_CONFIG.rubyFontSize, 500);
+      this.ctx.font = this.font(RENDER_CONFIG.rubyFontSize, 500);
       this.ctx.textBaseline = "top";
       this.ctx.fillStyle = color;
       const widths = chars.map((char) => this.ctx.measureText(char).width);
@@ -976,8 +951,8 @@
       if (!name) return;
       const chars = [...String(name)];
       const display = chars.length === 1 ? ["　", chars[0], "　"] : chars.length === 2 ? [chars[0], "　", chars[1]] : chars;
-      const grid = this.gridWidth("MokissName", 700);
-      display.forEach((char, index) => this.drawEffectGlyph(char, RENDER_CONFIG.nameStartX + index * grid, y, color, "MokissName", RENDER_CONFIG.fontSize, 700));
+      const grid = this.gridWidth(700);
+      display.forEach((char, index) => this.drawEffectGlyph(char, RENDER_CONFIG.nameStartX + index * grid, y, color, RENDER_CONFIG.fontSize, 700));
     }
 
     drawDialogue(blocks) {
@@ -1029,7 +1004,7 @@
     }
 
     drawDate(text) {
-      this.ctx.font = this.font("MokissDate", RENDER_CONFIG.dateFontSize, 400);
+      this.ctx.font = this.font(RENDER_CONFIG.dateFontSize, 400);
       this.ctx.textBaseline = "top";
       this.ctx.fillStyle = "rgb(0,0,0)";
       this.ctx.fillText(text, 22 + RENDER_CONFIG.shadowOffsetX, 30 + RENDER_CONFIG.shadowOffsetY);
@@ -1038,7 +1013,6 @@
     }
 
     async drawComposite(fields, code) {
-      await this.ready();
       const character = { name: "", x: 0.5, y: 0.5, size: 0.92, ...fields };
       if (!this.assets.codeFor(character) && code) character.torso = character.torso || `${code}_`;
       this.ctx.clearRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);

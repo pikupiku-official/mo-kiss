@@ -153,7 +153,17 @@ def test_glyph_overflow_survives_processing_and_line_edges(renderer, text):
     assert 0 < bounds.left < margin + line.width
     if text == "W":
         assert bounds.left < margin
-    assert margin + line.width < bounds.right < image.get_width()
+    # Narrow letters can have enough right side bearing to contain the outline.
+    # Compare to the uncropped glyph instead of assuming every letter overhangs.
+    padding = renderer._layout_glyph_padding()
+    outline, body, border = renderer._render_outline_layers(
+        renderer.english_font, text, TEXT_COLOR, source_padding=padding)
+    stretch = FONT_EFFECTS['stretch_factor'] if FONT_EFFECTS['enable_stretched'] else 1
+    right = max(outline.get_bounding_rect().right, border + body.get_bounding_rect().right)
+    assert bounds.right == margin - round(padding * stretch) + right
+    assert bounds.right < image.get_width()
+    if text == 'W':
+        assert margin + line.width < bounds.right
     assert 0 < bounds.top < bounds.bottom < image.get_height()
 
 

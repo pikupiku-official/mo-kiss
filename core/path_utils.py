@@ -44,25 +44,24 @@ def get_project_root():
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def get_font_path(font_filename):
-    """
-    フォントファイルの絶対パスを取得
-
-    Args:
-        font_filename (str): フォントファイル名（例: "MPLUS1p-Regular.ttf"）
-
-    Returns:
-        str: フォントファイルの絶対パス
-    """
-    project_root = get_project_root()
-    font_path = os.path.join(project_root, "fonts", font_filename)
-    return os.path.abspath(font_path)
-
-
 def game_font_path():
-    """Use the fixed-width first face of the Windows MS Gothic collection."""
-    path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts", "msgothic.ttc")
-    return path if os.path.isfile(path) else get_font_path("MPLUS1p-Medium.ttf")
+    """The same font ships with the game on every platform."""
+    return get_resource_path("fonts", "MokissGothic.ttc")
+
+
+def game_font_family():
+    """Register the bundled face once per running Qt application."""
+    from PyQt5.QtGui import QFontDatabase, QGuiApplication
+    app = QGuiApplication.instance()
+    if app is None:
+        return "Mokiss Gothic"
+    if not hasattr(app, "_mokiss_font_family"):
+        font_id = QFontDatabase.addApplicationFont(game_font_path())
+        families = QFontDatabase.applicationFontFamilies(font_id)
+        if "Mokiss Gothic" not in families:
+            raise RuntimeError(f"Cannot load {game_font_path()}")
+        app._mokiss_font_family = "Mokiss Gothic"
+    return app._mokiss_font_family
 
 
 def get_resource_path(resource_type, filename):
@@ -100,6 +99,6 @@ IS_LINUX = sys.platform.startswith('linux')
 if __name__ == "__main__":
     # テスト実行
     print(f"プロジェクトルート: {get_project_root()}")
-    print(f"フォントパス例: {get_font_path('MPLUS1p-Regular.ttf')}")
+    print(f"フォントパス例: {game_font_path()}")
     print(f"画像パス例: {get_resource_path('images', 'title.png')}")
     print(f"OS: Windows={IS_WINDOWS}, macOS={IS_MACOS}, Linux={IS_LINUX}")

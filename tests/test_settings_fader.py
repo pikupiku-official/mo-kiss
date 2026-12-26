@@ -1,4 +1,4 @@
-import json
+﻿import json
 import os
 import tempfile
 import unittest
@@ -44,6 +44,23 @@ class SettingsManagerTests(unittest.TestCase):
 
 
 class SettingsFaderOverlayTests(unittest.TestCase):
+    def test_dialogue_font_click_persists_and_resets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "settings.json")
+            manager = SettingsManager(path)
+            with mock.patch("core.ui.option_overlay.get_settings_manager", return_value=manager):
+                subsystem = OptionSubsystem.settings(pygame.Surface((1440, 1080)))
+            subsystem.overlay._opened_at_ms -= 1000
+            def click(x):
+                subsystem.handle_events([pygame.event.Event(
+                    pygame.MOUSEBUTTONDOWN, button=1, pos=(round(x * 2.25), 1030))])
+                return SettingsManager(path).get("dialogue_font")
+            self.assertEqual(manager.get("dialogue_font"), "Ayu")
+            self.assertEqual(click(345), "Kappa")
+            self.assertEqual(click(270), "Ayu")
+            self.assertEqual(click(345), "Kappa")
+            self.assertEqual(click(520), "Ayu")
+
     @classmethod
     def setUpClass(cls):
         pygame.init()
@@ -52,6 +69,17 @@ class SettingsFaderOverlayTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         pygame.quit()
+
+    def test_mixer_survives_stage_round_trip_pixel_for_pixel(self):
+        with mock.patch("core.ui.option_overlay.get_settings_manager", return_value=DEFAULT_SETTINGS.copy()):
+            overlay = SettingsFaderOverlay(pygame.Surface((640, 480)))
+        overlay._opened_at_ms -= 1000
+        overlay.render_overlay()
+        expected = pygame.image.tobytes(overlay.screen, "RGB")
+        overlay.screen = pygame.Surface((1440, 1080))
+        overlay.render_overlay()
+        presented = pygame.transform.scale(overlay.screen, (640, 480))
+        self.assertTrue(pygame.image.tobytes(presented, "RGB") == expected)
 
     def test_fader_top_and_bottom_map_to_one_and_zero(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -72,7 +100,7 @@ class SettingsFaderOverlayTests(unittest.TestCase):
                 overlay.end_drag()
                 self.assertEqual(manager.get("master_volume"), 0.0)
 
-    def test_fullscreen_fader_is_discrete_and_uses_callback(self):
+    def test_fullscreen_switch_toggles_once_per_click_and_persists(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = SettingsManager(os.path.join(directory, "settings.json"))
             callback = mock.Mock()
@@ -81,15 +109,22 @@ class SettingsFaderOverlayTests(unittest.TestCase):
                 "core.ui.option_overlay.get_settings_manager",
                 return_value=manager,
             ), mock.patch.object(pygame.time, "get_ticks", side_effect=lambda: now[0]):
-                overlay = SettingsFaderOverlay(
+                subsystem = OptionSubsystem.settings(
                     pygame.Surface((1440, 1080)),
                     fullscreen_callback=callback,
                 )
                 now[0] = 400
-                overlay.begin_drag((529 * 2.25, 230 * 2.25))
-
-            self.assertTrue(manager.get("fullscreen"))
-            callback.assert_called_once_with(True)
+                pos = (round(529 * 2.25), round(277 * 2.25))
+                click = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)
+                subsystem.handle_events([click, pygame.event.Event(
+                    pygame.MOUSEMOTION, pos=(pos[0], 750))])
+                self.assertIsNone(subsystem.overlay.dragging_fader)
+                self.assertTrue(SettingsManager(manager.settings_path).get("fullscreen"))
+                callback.assert_called_once_with(True)
+                subsystem.handle_events([pygame.event.Event(
+                    pygame.MOUSEBUTTONUP, button=1, pos=pos), click])
+                self.assertFalse(SettingsManager(manager.settings_path).get("fullscreen"))
+                self.assertEqual(callback.call_args_list, [mock.call(True), mock.call(False)])
 
     def test_close_animation_runs_two_one_zero_before_resume(self):
         with tempfile.TemporaryDirectory() as directory:

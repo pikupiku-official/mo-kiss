@@ -1,8 +1,10 @@
-const CACHE_NAME = "mo-kiss-ks-editor-v2";
+const CACHE_NAME = "mo-kiss-ks-editor-v3";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./preview_engine.js",
+  "./preview_engine.js?v=20261226-mokiss",
+  "./MokissGothic.woff",
+  "./MokissGothic-OFL.txt",
   "./offline_store.js",
   "./manifest.webmanifest"
 ];

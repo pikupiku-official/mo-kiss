@@ -209,7 +209,8 @@ def test_matches_approved_binary_ink_and_screen_tone(renderer):
     assert 126 <= screen.get_at((0, 0)).r <= 128
     assert screen.get_at((0, 0)) == screen.get_at((639, 479))
     glyph = pg.Surface((24, 24), pg.SRCALPHA)
-    renderer.win95._font(18).render_to(glyph, (0, 0), "田", "white")
+    # The 18px bitmap has a 15px ascent and render_to uses the baseline.
+    renderer.win95._font(18).render_to(glyph, (0, 15), "田", "white")
     mask = pg.mask.from_surface(glyph)
     bold = mask.copy()
     bold.draw(mask, (1, 0))
@@ -222,6 +223,24 @@ def test_matches_approved_binary_ink_and_screen_tone(renderer):
                 assert value == 0
             else:
                 assert value == screen.get_at((0, 0)).r
+
+
+def test_font_change_only_redraws_speech_body(renderer, tmp_path, monkeypatch):
+    from core.services import settings_manager
+    manager = settings_manager.SettingsManager(str(tmp_path / "settings.json"))
+    monkeypatch.setattr(settings_manager, "_settings_manager", manager)
+    def frame(font):
+        manager.set("dialogue_font", font, persist=False)
+        renderer.screen.fill("white")
+        renderer.render()
+        return pg.transform.scale(renderer.screen, (640, 480))
+    for speaker in ("桃子", "ナレ"):
+        renderer.set_dialogue("家族で古畑任三郎観ててね、夜更かししちゃったの。", speaker)
+        renderer.skip_text()
+        a, b = frame("Ayu"), frame("Kappa")
+        assert pg.image.tobytes(a.subsurface((0, 0, 640, 382)), "RGB") == pg.image.tobytes(
+            b.subsurface((0, 0, 640, 382)), "RGB")
+        assert (pg.image.tobytes(a, "RGB") != pg.image.tobytes(b, "RGB")) == (speaker == "桃子")
 
 
 def test_speech_reserves_ruby_space_before_reveal(renderer):
@@ -414,6 +433,15 @@ def test_hud_activity_and_rca(renderer, monkeypatch):
     assert density(12120) == 0
     assert 0 < density(12240) < density(12360)
     assert hud.offset == 371 and hud.cached[1] == "SKIP"
+
+
+@pytest.mark.parametrize("mode", ["AUTO", "SKIP"])
+def test_hud_visible_left_edge(renderer, mode):
+    hud = renderer.win95.hud
+    hud._build(("", "平成11年（1999年）6月6日（日）", "", ""), mode, True)
+    date = hud.base.subsurface((0, 0, 640, 24))
+    indicator = hud.base.subsurface((0, 24, 40, 20))
+    assert date.get_bounding_rect().left == indicator.get_bounding_rect().left == 10
 
 
 def test_hud_news_calendar_and_bounds():

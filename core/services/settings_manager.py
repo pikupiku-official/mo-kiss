@@ -19,6 +19,7 @@ DEFAULT_SETTINGS = {
     "voice_volume": 1.0,
     # 0 = slowest, 1 = fastest. 0.5 preserves the former 110 ms default.
     "text_speed": 0.5,
+    "dialogue_font": "Ayu",
     "fullscreen": False,
 }
 
@@ -58,6 +59,8 @@ class SettingsManager:
                     value = default
             elif key == "fullscreen":
                 value = bool(value)
+            elif key == "dialogue_font" and value not in ("Ayu", "Kappa"):
+                value = default
             self.values[key] = value
         return self.values.copy()
 
@@ -81,6 +84,8 @@ class SettingsManager:
             value = max(0.0, min(1.0, float(value)))
         elif key == "fullscreen":
             value = bool(value)
+        elif key == "dialogue_font" and value not in ("Ayu", "Kappa"):
+            raise ValueError(value)
 
         if self.values[key] == value:
             if persist:

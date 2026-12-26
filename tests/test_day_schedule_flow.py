@@ -16,6 +16,82 @@ from core.ui.option_overlay import OptionImageOverlay
 EVENTS_DIR = Path(__file__).resolve().parents[1] / "events"
 
 
+@pytest.mark.parametrize("day,first,initial,shortest", [
+    (date(1999, 6, 6), True, "", ""),
+    (date(1999, 6, 7), False, "1999/06/06", "1999/06/0"),
+    (date(1999, 7, 1), False, "1999/06/30", "1999/0"),
+    (date(2000, 1, 1), False, "1999/12/31", ""),
+])
+def test_date_card_without_audio(monkeypatch, day, first, initial, shortest):
+    from core.ui.day_schedule import DayScheduleScreen
+    monkeypatch.setattr("core.ui.date_card._keys", lambda: {})
+    screen = DayScheduleScreen(pygame.Surface((640, 480)), day, [], True,
+                               fixed=True, first_day=first)
+    seen = [screen.card.text]
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: now)
+    # A year rollover can erase and retype all ten characters before the hold and fade.
+    for now in range(0, 8000, 33):
+        result = screen.handle_events([])
+        seen.append(screen.card.text)
+        if result:
+            break
+    assert result == BeginDay(())
+    assert seen[0] == initial and min(seen, key=len) == shortest
+    assert seen[-1] == day.strftime("%Y/%m/%d")
+    assert not screen.card.cursor
+    assert screen.card.opacity == 0
+
+
+def test_date_holds_then_fades(monkeypatch):
+    from core.ui.date_card import DateCard
+    monkeypatch.setattr("core.ui.date_card._keys", lambda: {})
+    card = DateCard(date(1999, 6, 6), True)
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: now)
+    for now in range(0, 4000, 33):
+        assert not card.tick()
+        if not card.steps:
+            break
+    assert 2400 <= now <= 2600
+    assert 1255 <= card.due - now <= 1280
+    assert card.FADE_MS == 1040
+    now = card.due
+    assert not card.tick() and card.opacity == 255
+    now = card.due + card.FADE_MS // 2
+    assert not card.tick() and card.opacity == 128
+    now = card.due + card.FADE_MS
+    assert card.tick() and card.opacity == 0
+
+
+def test_date_card_grain_only_removes_pixels(monkeypatch):
+    from core.ui.date_card import DateCard
+    monkeypatch.setattr("core.ui.date_card._keys", lambda: {})
+    card = DateCard(date(1999, 6, 6), True)
+    card.text, card.cursor = card.target, False
+    previous = None
+    for level in (255, 192, 128, 64, 0):
+        card.opacity = level
+        surface = pygame.Surface((640, 480), pygame.SRCALPHA)
+        card.draw(surface)
+        mask = pygame.mask.from_surface(surface)
+        if previous is not None:
+            assert mask.count() < previous.count()
+            assert mask.overlap_area(previous, (0, 0)) == mask.count()
+        previous = mask
+    assert mask.count() == 0
+
+
+def test_date_card_click_skips_but_checklist_waits(monkeypatch):
+    from core.ui.day_schedule import DayScheduleScreen
+    monkeypatch.setattr("core.ui.date_card._keys", lambda: {})
+    args = (pygame.Surface((640, 480)), date(1999, 6, 6), [], True)
+    card = DayScheduleScreen(*args, fixed=True)
+    click = [pygame.event.Event(kind, button=1, pos=(320, 240))
+             for kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)]
+    assert card.handle_events(click) == BeginDay(())
+    checklist = DayScheduleScreen(*args)
+    assert checklist.card is None and checklist.handle_events([]) is None
+
+
 @pytest.fixture
 def campaign(tmp_path, monkeypatch):
     monkeypatch.setenv("MOKISS_PROFILE_ROOT", str(tmp_path / "profile"))

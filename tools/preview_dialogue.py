@@ -48,7 +48,6 @@ from dialogue.event_datetime import apply_event_datetime
 from core.services.bgm_manager import BGMManager
 from core.services.se_manager import SEManager
 from core.services.image_manager import ImageManager
-from core.path_utils import get_font_path
 from dialogue.render_monitor import (
     capture_surface_bytes,
     surface_summary,

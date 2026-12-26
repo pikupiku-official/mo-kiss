@@ -5,7 +5,7 @@
 - map.py から launch_main_game, update_game_state, render_game,
   reinitialize_ui_elements, run_ks_event_in_window が削除されている
 - save_manager.py が get_project_root() を使っている
-- loading_screen.py が get_project_root() を使っている
+- ロード画面が同梱フォントを使っている
 - dialogue/choice_renderer.py が get_project_root() / path_utils を使っている
 
 実行方法:
@@ -15,18 +15,15 @@
 
 import os
 import sys
-import ast
 import pytest
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 SAVE_PY     = os.path.join(PROJECT_ROOT, 'core', 'services', 'save_manager.py')
-LOADING_PY  = os.path.join(PROJECT_ROOT, 'core', 'ui', 'loading_screen.py')
 CHOICE_PY   = os.path.join(PROJECT_ROOT, 'dialogue', 'choice_renderer.py')
 
 SAVE_SRC    = open(SAVE_PY,    encoding='utf-8').read()
-LOADING_SRC = open(LOADING_PY, encoding='utf-8').read()
 CHOICE_SRC  = open(CHOICE_PY,  encoding='utf-8').read()
 
 
@@ -46,8 +43,14 @@ class TestPathUtilsUnification:
                     f"save_manager.py に __file__ ベースのパスが残っています: {line.strip()}"
                 )
 
-    def test_loading_screen_uses_shared_font(self):
-        assert 'system_pixel_font(' in LOADING_SRC
+    def test_loading_screen_uses_shared_font(self, tmp_path, monkeypatch):
+        from core.ui.loading_screen import LoadingScreen
+
+        from pathlib import Path
+        font = Path(__file__).resolve().parents[1] / 'fonts' / 'MokissGothic.ttc'
+        assert font.is_file()
+        monkeypatch.setenv('SystemRoot', str(tmp_path))
+        assert LoadingScreen(None).typeface.font_path == str(font)
 
     def test_choice_renderer_uses_shared_font(self):
         assert 'game_font_path()' in CHOICE_SRC

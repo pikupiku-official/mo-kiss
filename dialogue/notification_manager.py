@@ -33,14 +33,8 @@ class NotificationManager:
         
         # フォント設定（path_utils使用）
         self.font_size = int(SCREEN_HEIGHT * 0.025)
-        try:
-            font_path = game_font_path()
-            self.font = pygame.font.Font(font_path, self.font_size)
-        except Exception as e:
-            if self.debug:
-                print(f"[NOTIFICATION] フォント読み込みエラー: {e}")
-            self.font = pygame.font.SysFont("msgothic", self.font_size)
-        
+        self.font = pygame.font.Font(game_font_path(), self.font_size)
+
         # 色設定
         self.bg_color = (0, 0, 0, 180)  # 半透明黒
         self.text_color = (255, 255, 255)

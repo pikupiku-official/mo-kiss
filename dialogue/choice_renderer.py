@@ -1,4 +1,5 @@
 ﻿import pygame
+from core.path_utils import game_font_family
 from core.config import *
 from .font_effects import get_grid_char_width, render_text_with_effects
 from .name_manager import get_name_manager
@@ -201,23 +202,12 @@ class ChoiceRenderer:
     def _init_fonts(self):
         from core.path_utils import game_font_path
         path = game_font_path()
-        try:
-            return {
-                "text": QFont("MS Gothic", FONT_TEXT_SIZE),
-                "text_pygame": pygame.font.Font(path, FONT_TEXT_SIZE),
-                "default": pygame.font.Font(path, FONT_DEFAULT_SIZE),
-            }
-        except (OSError, pygame.error):
-            return self._get_fallback_fonts(FONT_TEXT_SIZE, FONT_DEFAULT_SIZE)
-
-    def _get_fallback_fonts(self, text_size, default_size):
-        """フォールバックフォントを取得"""
         return {
-            "default": pygame.font.SysFont("msgothic", default_size),
-            "text": QFont("MS Gothic", text_size),  # PyQt5用
-            "text_pygame": pygame.font.SysFont("msgothic", text_size),  # Pygame用
+            "text": QFont(game_font_family(), FONT_TEXT_SIZE),
+            "text_pygame": pygame.font.Font(path, FONT_TEXT_SIZE),
+            "default": pygame.font.Font(path, FONT_DEFAULT_SIZE),
         }
-    
+
     def show_choices(self, options):
         """選択肢を表示する（多列対応）"""
         print(f"[DEBUG] show_choices呼び出し: 受信選択肢数={len(options)}")

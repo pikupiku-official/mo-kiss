@@ -5,6 +5,7 @@ from functools import lru_cache
 import pygame as pg
 
 from core.config import CHARACTER_GENDERS, TEXT_COLOR, TEXT_COLOR_FEMALE
+from core.services.settings_manager import get_settings_manager
 from core.ui.pixel_text import (
     BODY_SIZE, NAME_SIZE, LINE_HEIGHT, PixelText, display_char, measure, paint_ink,
 )
@@ -43,6 +44,7 @@ class Win95Dialogue(PixelText):
     def __init__(self):
         super().__init__()
         self.hud = DialogueHUD(self)
+        self._kappa = PixelText(font_index=1)
         self.pitch = SPEECH_PITCH
         self.solo = False
         self.separator = False
@@ -138,11 +140,13 @@ class Win95Dialogue(PixelText):
     def draw_name(self, target, name, y, color):
         self._write(target, NAME_X, y, name, NAME_SIZE, color=color)
 
-    def draw_line(self, target, row, y, color, *, count=None, history=False):
+    def draw_line(self, target, row, y, color, *, count=None, history=False, narration=False):
         if count is None:
             count = row.end
         ruby = {}
         solo = self.solo and not history
+        speech = not (narration if history else solo)
+        face = self._kappa if speech and get_settings_manager().get("dialogue_font") == "Kappa" else self
         origin = SOLO_X if solo else TEXT_X
         end = origin
         for glyph in row.glyphs:
@@ -150,7 +154,7 @@ class Win95Dialogue(PixelText):
             if char.index >= count:
                 break
             x = origin + glyph.x
-            end = self._write(target, x, y, char.char, NAME_SIZE if solo else BODY_SIZE, color=color)
+            end = face._write(target, x, y, char.char, NAME_SIZE if solo else BODY_SIZE, color=color)
             if char.boten:
                 pg.draw.circle(target, color, (x + glyph.width // 2, y - 5), 1)
             if char.ruby:
@@ -172,7 +176,7 @@ class Win95Dialogue(PixelText):
     def _render_page(self, renderer, marker, date_only):
         screen = renderer.screen
         count = renderer.displayed_chars
-        key = (count, marker, date_only, screen.get_size())
+        key = (count, marker, date_only, screen.get_size(), get_settings_manager().get("dialogue_font"))
         if key == self._cache_key:
             screen.blit(self._cached_layer, (0, 0))
             return

@@ -5,6 +5,7 @@ import pygame
 from core.flow.game_flow import BeginDay
 from core.runtime.subsystem_base import SubsystemBase
 from core.ui.classic import ClassicCanvas, ENTER_KEYS, INK, PAPER, SHADE
+from core.ui.date_card import DateCard
 
 
 class DayScheduleScreen(SubsystemBase):
@@ -13,13 +14,15 @@ class DayScheduleScreen(SubsystemBase):
     ROW_HEIGHT = 25
     PAGE_ROWS = 8
 
-    def __init__(self, screen, game_date, options, has_required, *, fixed=False, selection=None):
+    def __init__(self, screen, game_date, options, has_required, *, fixed=False, selection=None,
+                 first_day=True):
         super().__init__(screen)
         self.canvas = ClassicCanvas(screen)
         self.date_text = game_date.strftime("%Y/%m/%d")
         self.options = options
         self.has_required = has_required
         self.fixed = fixed
+        self.card = DateCard(game_date, first_day) if fixed else None
         self.checked = {key for key, _ in options}
         self.focus = 0
         self.top = 0
@@ -62,6 +65,8 @@ class DayScheduleScreen(SubsystemBase):
                         result = self._activate(hit)
                         if result is not None:
                             return result
+        if self.card and self.card.tick() and self.pressed is None:
+            return self._activate(0)
         return None
 
     def _move_focus(self, delta):
@@ -75,6 +80,9 @@ class DayScheduleScreen(SubsystemBase):
         self.top = max(0, min(top, len(self.options) - self.PAGE_ROWS))
 
     def _activate(self, target):
+        if self.card:
+            self.card.stop()
+            return BeginDay(())
         if target == "scroll_up" or target == "scroll_down":
             self._scroll_to(self.top + (1 if target == "scroll_down" else -1))
             return None
@@ -120,6 +128,10 @@ class DayScheduleScreen(SubsystemBase):
             ("scroll_down", pygame.Rect(left, self.LIST.bottom - 24, 18, 22)),
         )
 
+    def cleanup(self):
+        if self.card:
+            self.card.stop()
+
     def update(self):
         pass
 
@@ -127,7 +139,7 @@ class DayScheduleScreen(SubsystemBase):
         canvas = self.canvas
         canvas.surface.fill(INK)
         if self.fixed:
-            canvas.text(self.date_text, canvas.surface.get_rect().center, size=32, center=True)
+            self.card.draw(canvas.surface)
         else:
             self._render_checklist()
         canvas.present()

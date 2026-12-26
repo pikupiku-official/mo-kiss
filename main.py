@@ -421,6 +421,7 @@ class GameApplication:
         self.switch_to(DayScheduleScreen(
             self.screen, state.date, options, has_required,
             fixed=state.date in day_flow.schedule.fixed_days, selection=selection,
+            first_day=state.date == day_flow.schedule.start_date,
         ), "day_schedule")
 
     def switch_to_load(self):

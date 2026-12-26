@@ -49,7 +49,7 @@ def main():
     backlog = BacklogManager(screen)
     backlog.set_text_renderer(renderer)
     renderer.set_backlog_manager(backlog)
-    title_font = pygame.font.Font(None, 32)
+    title_font = pygame.font.Font(renderer._get_dialogue_font_path(), 32)
     frames = []
 
     def snapshot(name, label, *, history=False):

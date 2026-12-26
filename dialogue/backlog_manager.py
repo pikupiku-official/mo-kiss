@@ -87,7 +87,7 @@ class BacklogManager:
             return self.female_name_color, self.female_text_color
         return self.default_name_color, self.default_text_color
 
-    def add_entry(self, speaker, text, force_female=False, display_lines=None):
+    def add_entry(self, speaker, text, force_female=False, display_lines=None, *, monologue=None):
         if not text or not str(text).strip():
             return
 
@@ -100,6 +100,8 @@ class BacklogManager:
             "text": substituted_text,
             "force_female": bool(force_female),
         }
+        if monologue is not None and monologue != (speaker in MONOLOGUE_SPEAKERS):
+            entry["monologue"] = monologue
         if display_lines is not None:
             entry["display_lines"] = [
                 str(line) for line in display_lines if str(line).strip()
@@ -637,7 +639,9 @@ class BacklogManager:
             name_color, body_color = self.get_character_colors(speaker, entry.get("force_female", False))
             if "name_y" in item:
                 self._classic.draw_name(ink, speaker, name_y, name_color)
-            self._classic.draw_line(ink, item["layout_line"], y, body_color, history=True)
+            self._classic.draw_line(ink, item["layout_line"], y, body_color, history=True,
+                                    narration=entry.get("monologue", speaker in MONOLOGUE_SPEAKERS)
+                                    or speaker == "選択")
         paint_ink(canvas.surface, ink)
         canvas.present()
 

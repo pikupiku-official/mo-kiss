@@ -40,17 +40,20 @@ _OPTION_ACTIONS = {
 
 _SETTINGS_FRAME_DURATION_MS = 120
 _SETTINGS_SOURCE_SIZE = (640, 480)
-_SETTINGS_FADER_X = (107, 193, 277, 361, 445, 529)
+_SETTINGS_FADER_X = (107, 193, 277, 361, 445)
+# Projected center of the switch, scale and label baseline for the three shots.
+_SETTINGS_SHOTS = ((358, 378, 640/1090, 441, 480),
+                   (421, 342, 640/817, 426, 480),
+                   (529, 277, 1, 383, 456))
 _SETTINGS_FADER_TOP_Y = 230
 _SETTINGS_FADER_BOTTOM_Y = 327
-_SETTINGS_KNOB_SIZE = (36, 48)
+_SETTINGS_KNOB_SIZE = (40, 52)
 _SETTINGS_KEYS = (
     "master_volume",
     "music_volume",
     "se_volume",
     "voice_volume",
     "text_speed",
-    "fullscreen",
 )
 
 
@@ -169,7 +172,7 @@ class OptionOverlay:
 
 
 class SettingsFaderOverlay:
-    """Animated six-fader settings screen drawn from the mixer artwork."""
+    """Five faders and a latching display switch on a photographed mixer."""
 
     def __init__(self, screen: pygame.Surface, fullscreen_callback=None):
         self.screen = screen
@@ -181,8 +184,14 @@ class SettingsFaderOverlay:
         self.hovered_action = None
         self._frames = self._load_frames()
         self._knob = self._load_knob()
-        self._font = self._load_font(15)
-        self._small_font = self._load_font(12)
+        self._switch = pygame.image.load(os.path.join(
+            get_project_root(), "images", "UI", "setting", "switch_on.png"
+        )).convert_alpha()
+        from core.ui.classic import system_pixel_font
+        self._label_font = system_pixel_font(16)
+        self._small_font = system_pixel_font(14)
+        self._shadow = pygame.mask.from_surface(self._knob).to_surface(
+            setcolor=(0, 0, 0, 113), unsetcolor=(0, 0, 0, 0))
 
     def _load_frames(self):
         setting_dir = os.path.join(get_project_root(), "images", "UI", "setting")
@@ -203,15 +212,14 @@ class SettingsFaderOverlay:
         )
         try:
             image = pygame.image.load(path).convert_alpha()
+            # Snap subpixel coverage from the Cycles film to a binary cutout.
+            alpha = pygame.surfarray.pixels_alpha(image)
+            alpha[:] = (alpha >= 128) * 255
+            del alpha
         except Exception:
             image = pygame.Surface(_SETTINGS_KNOB_SIZE, pygame.SRCALPHA)
             image.fill((24, 24, 24))
-        return pygame.transform.smoothscale(image, _SETTINGS_KNOB_SIZE)
-
-    @staticmethod
-    def _load_font(source_size):
-        from core.ui.classic import system_pixel_font
-        return system_pixel_font(source_size)
+        return image
 
     @property
     def is_opening(self):
@@ -245,7 +253,7 @@ class SettingsFaderOverlay:
         for index, center_x in enumerate(_SETTINGS_FADER_X):
             if abs(source_x - center_x) <= 24 and 204 <= source_y <= 352:
                 self.dragging_fader = index
-                self.drag_to(pos, persist=index == 5)
+                self.drag_to(pos)
                 return True
         return False
 
@@ -258,14 +266,13 @@ class SettingsFaderOverlay:
         ) / (_SETTINGS_FADER_BOTTOM_Y - _SETTINGS_FADER_TOP_Y)
         value = max(0.0, min(1.0, value))
         key = _SETTINGS_KEYS[self.dragging_fader]
-        if key == "fullscreen":
-            enabled = value >= 0.5
-            changed = self.settings.get(key) != enabled
-            self.settings.set(key, enabled, persist=True)
-            if changed and self.fullscreen_callback is not None:
-                self.fullscreen_callback(enabled)
-        else:
-            self.settings.set(key, value, persist=persist)
+        self.settings.set(key, value, persist=persist)
+
+    def toggle_fullscreen(self):
+        enabled = not self.settings.get("fullscreen")
+        self.settings.set("fullscreen", enabled)
+        if self.fullscreen_callback is not None:
+            self.fullscreen_callback(enabled)
 
     def end_drag(self):
         if self.dragging_fader is None:
@@ -293,13 +300,11 @@ class SettingsFaderOverlay:
             self.fullscreen_callback(False)
 
     def render_overlay(self):
-        frame = self._current_frame()
-        target_size = self.screen.get_size()
-        if frame.get_size() != target_size:
-            frame = pygame.transform.smoothscale(frame, target_size)
-        self.screen.blit(frame, (0, 0))
-        if not self.is_opening and not self.is_closing:
-            self._render_controls()
+        from core.ui.classic import ClassicCanvas
+        source = self._current_frame()
+        frame = source.copy()
+        self._render_controls(frame, self._frames.index(source))
+        self.screen.blit(ClassicCanvas.scale_for_stage(frame, self.screen.get_size()), (0, 0))
 
     def _current_frame(self):
         if self._closing_started_at_ms is not None:
@@ -310,46 +315,51 @@ class SettingsFaderOverlay:
         index = min(elapsed // _SETTINGS_FRAME_DURATION_MS, 2)
         return self._frames[index]
 
-    def _render_controls(self):
-        width, height = self.screen.get_size()
-        sx = width / _SETTINGS_SOURCE_SIZE[0]
-        sy = height / _SETTINGS_SOURCE_SIZE[1]
-        knob_size = (
-            max(1, round(_SETTINGS_KNOB_SIZE[0] * sx)),
-            max(1, round(_SETTINGS_KNOB_SIZE[1] * sy)),
-        )
-        knob = pygame.transform.smoothscale(self._knob, knob_size)
+    def _render_controls(self, frame, shot):
+        switch_x, switch_y, scale, tape_y, bottom = _SETTINGS_SHOTS[shot]
+        ink = (34, 23, 16)
 
-        for index, (center_x, key) in enumerate(zip(_SETTINGS_FADER_X, _SETTINGS_KEYS)):
+        def stamp(image, center):
+            if scale != 1:
+                image = pygame.transform.scale(image, (round(image.get_width()*scale),
+                                                       round(image.get_height()*scale)))
+            frame.blit(image, image.get_rect(center=center))
+
+        def project(x, y):
+            return round(switch_x + (x-529)*scale), round(switch_y + (y-277)*scale)
+
+        if self.settings.get("fullscreen"):
+            stamp(self._switch, project(529, 267))
+        names = ("全体音量", "音楽", "効果音", "ボイス", "文字速度", "全画面")
+        for index, (x, key) in enumerate(zip((*_SETTINGS_FADER_X, 529), (*_SETTINGS_KEYS, "fullscreen"))):
             value = float(self.settings.get(key))
-            center_y = _SETTINGS_FADER_BOTTOM_Y - value * (
+            stamp(self._label_font.render(names[index], False, ink), (project(x, 277)[0], tape_y))
+            color = (255, 213, 99) if self.dragging_fader == index else (157, 255, 207)
+            stamp(self._small_font.render(self._display_value(index, value), False, color),
+                  project(x, 176))
+            if key == "fullscreen":
+                continue
+            y = round(_SETTINGS_FADER_BOTTOM_Y - value * (
                 _SETTINGS_FADER_BOTTOM_Y - _SETTINGS_FADER_TOP_Y
-            )
-            self.screen.blit(
-                knob,
-                (
-                    round(center_x * sx - knob_size[0] / 2),
-                    round(center_y * sy - knob_size[1] / 2),
-                ),
-            )
-            display = self._display_value(index, value)
-            self._draw_centered_text(display, center_x, 423, self._small_font, sx, sy)
+            ))
+            stamp(self._shadow, project(x+4, y+5))
+            stamp(self._knob, project(x, y+1))
 
+        if shot != 2:
+            return
+        stamp(self._small_font.render("会話書体", False, ink), (201, bottom))
         for action, rect in self._choice_rects():
-            color = (255, 231, 118) if self.hovered_action == action else (245, 245, 238)
-            label = "▶ " if self.hovered_action == action else "  "
-            label += "ゲームに戻る" if action == "resume" else "工場出荷時の設定に戻す"
-            self._draw_centered_text(label, rect.centerx, rect.centery, self._font, sx, sy, color)
-
-    def _draw_centered_text(self, text, x, y, font, sx, sy, color=(245, 245, 238)):
-        surface = font.render(text, True, color)
-        shadow = font.render(text, True, (25, 20, 15))
-        size = (max(1, round(surface.get_width() * sx)), max(1, round(surface.get_height() * sy)))
-        surface = pygame.transform.smoothscale(surface, size)
-        shadow = pygame.transform.smoothscale(shadow, size)
-        rect = surface.get_rect(center=(round(x * sx), round(y * sy)))
-        self.screen.blit(shadow, rect.move(max(1, round(sx)), max(1, round(sy))))
-        self.screen.blit(surface, rect)
+            if action == "fullscreen":
+                continue
+            color = (158, 36, 9) if self.hovered_action == action else ink
+            if action in ("Ayu", "Kappa"):
+                selected = self.settings.get("dialogue_font") == action
+                stamp(self._label_font.render(action, False, color), (rect.centerx, bottom))
+                if selected:
+                    pygame.draw.ellipse(frame, (166, 41, 16), rect.inflate(-9, -6), 2)
+            else:
+                label = "ゲームに戻る" if action == "resume" else "工場出荷時の設定に戻す"
+                stamp(self._label_font.render(label, False, color), (rect.centerx, bottom))
 
     @staticmethod
     def _display_value(index, value):
@@ -370,8 +380,11 @@ class SettingsFaderOverlay:
     @staticmethod
     def _choice_rects():
         return (
-            ("resume", pygame.Rect(32, 443, 220, 32)),
-            ("reset", pygame.Rect(272, 443, 340, 32)),
+            ("fullscreen", pygame.Rect(499, 229, 60, 94)),
+            ("resume", pygame.Rect(16, 439, 134, 33)),
+            ("Ayu", pygame.Rect(240, 439, 66, 33)),
+            ("Kappa", pygame.Rect(310, 439, 78, 33)),
+            ("reset", pygame.Rect(410, 439, 216, 33)),
         )
 
     def _to_source_pos(self, pos):

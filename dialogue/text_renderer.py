@@ -1,4 +1,5 @@
 ﻿import pygame
+from core.path_utils import game_font_family
 from core.config import *
 from collections import OrderedDict
 from .scroll_manager import ScrollManager
@@ -129,23 +130,13 @@ class TextRenderer:
         self.date_display_enabled = DATE_DISPLAY_ENABLED
         # 日付フォントサイズ（仮想画面基準のピクセル値を使用）
         self.date_font_size = DATE_FONT_SIZE
-        try:
-            date_font_path = self._get_dialogue_font_path()
-            self.date_font = pygame.font.Font(date_font_path, self.date_font_size)
-        except Exception as e:
-            if self.debug:
-                print(f"[TEXT_RENDERER] 日付フォント読み込みエラー: {e}")
-            self.date_font = pygame.font.SysFont("msgothic", self.date_font_size)
+        self.date_font = pygame.font.Font(game_font_path(), self.date_font_size)
         self.date_color = DATE_TEXT_COLOR
         self.date_position = scale_pos(DATE_DISPLAY_X, DATE_DISPLAY_Y)
         # イベントの表示日と時刻。Noneの場合は通常のゲーム内日時を使う。
         self.event_datetime = None
         self.weather_font_size = WEATHER_FONT_SIZE
-        try:
-            weather_font_path = game_font_path()
-            self.weather_font = pygame.font.Font(weather_font_path, self.weather_font_size)
-        except Exception:
-            self.weather_font = pygame.font.SysFont("msgothic", self.weather_font_size)
+        self.weather_font = pygame.font.Font(game_font_path(), self.weather_font_size)
         self.weather_color = WEATHER_TEXT_COLOR
         self.weather_position = scale_pos(WEATHER_DISPLAY_X, WEATHER_DISPLAY_Y)
         self.historical_weather = get_historical_weather()
@@ -330,40 +321,22 @@ class TextRenderer:
 
     def _init_fonts(self):
         path = self._get_dialogue_font_path()
-        try:
-            return {
-                "name": QFont("MS Gothic", FONT_NAME_SIZE),
-                "text": QFont("MS Gothic", FONT_TEXT_SIZE),
-                "name_pygame": pygame.font.Font(path, FONT_NAME_SIZE),
-                "text_pygame": pygame.font.Font(path, FONT_TEXT_SIZE),
-                "ruby_pygame": pygame.font.Font(path, max(8, int(FONT_TEXT_SIZE * RUBY_FONT_RATIO))),
-                "default": pygame.font.Font(path, FONT_DEFAULT_SIZE),
-            }
-        except (OSError, pygame.error):
-            return self._get_fallback_fonts(FONT_NAME_SIZE, FONT_TEXT_SIZE, FONT_DEFAULT_SIZE)
+        return {
+            "name": QFont(game_font_family(), FONT_NAME_SIZE),
+            "text": QFont(game_font_family(), FONT_TEXT_SIZE),
+            "name_pygame": pygame.font.Font(path, FONT_NAME_SIZE),
+            "text_pygame": pygame.font.Font(path, FONT_TEXT_SIZE),
+            "ruby_pygame": pygame.font.Font(path, max(8, int(FONT_TEXT_SIZE * RUBY_FONT_RATIO))),
+            "default": pygame.font.Font(path, FONT_DEFAULT_SIZE),
+        }
 
     def _init_advance_indicator_font(self):
         """Load the dialogue face at 70% for the unadorned square prompt."""
         indicator_size = max(
             1, int(round(FONT_TEXT_SIZE * ADVANCE_INDICATOR_FONT_RATIO))
         )
-        try:
-            return pygame.font.Font(self._get_dialogue_font_path(), indicator_size)
-        except Exception:
-            return pygame.font.SysFont("msgothic", indicator_size)
-        
-    def _get_fallback_fonts(self, name_size, text_size, default_size):
-        """フォールバックフォントを取得"""
-        ruby_size = max(8, int(text_size * RUBY_FONT_RATIO))
-        return {
-            "default": pygame.font.SysFont("msgothic", default_size),
-            "text": QFont("MS Gothic", text_size),  # PyQt5用
-            "name": QFont("MS Gothic", name_size),  # PyQt5用
-            "text_pygame": pygame.font.SysFont("msgothic", text_size),  # Pygame用
-            "name_pygame": pygame.font.SysFont("msgothic", name_size),  # Pygame用
-            "ruby_pygame": pygame.font.SysFont("msgothic", ruby_size),  # ルビ・傍点用
-        }
-    
+        return pygame.font.Font(self._get_dialogue_font_path(), indicator_size)
+
     def _apply_font_effects(self, text_surface, is_shadow=False):
         """フォント効果を適用する（ピクセル化、横引き延ばし）"""
         if not FONT_EFFECTS:
@@ -834,6 +807,7 @@ class TextRenderer:
                 self.current_text,
                 self.current_force_female,
                 display_lines=self._wrap_text(self.current_text),
+                **({"monologue": monologue} if self.win95 and monologue is not None else {}),
             )
         if self.win95:
             after_separator = self.win95.separator

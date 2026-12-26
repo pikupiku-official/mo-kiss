@@ -56,9 +56,11 @@ STYLE = """
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
+@font-face{font-family:"Mokiss Gothic";src:url("/MokissGothic.woff") format("woff");font-display:swap}
+button,input,select,textarea{font-family:inherit}
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: "Mokiss Gothic", monospace;
     background: #1a1a2e; color: #e0e0e0; min-height: 100vh;
   }
   header {
@@ -89,7 +91,7 @@ STYLE = """
   .ks-view {
     background: #16213e; border: 1px solid #0f3460;
     border-radius: 8px; padding: 16px; margin-top: 12px;
-    white-space: pre-wrap; font-family: "Courier New", monospace;
+    white-space: pre-wrap; font-family: "Mokiss Gothic", monospace;
     font-size: 0.82rem; line-height: 1.6; overflow-x: auto;
     word-break: break-all;
   }
@@ -321,6 +323,19 @@ class KSHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = urllib.parse.unquote(parsed.path)
+
+        if path in ("/MokissGothic.woff", "/MokissGothic-OFL.txt"):
+            asset = PROJECT_ROOT / "tools" / "dev" / "ks-editor" / path[1:]
+            if not asset.is_file():
+                self.send_error(404)
+                return
+            body = asset.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "font/woff" if path.endswith(".woff") else "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
 
         # ログイン不要
         if path == "/login":

@@ -44,24 +44,29 @@ def measure(text):
 
 
 class PixelText:
-    def __init__(self):
+    def __init__(self, *, font_index=0):
         freetype.init()
+        self.font_index = font_index
         self.font_path = game_font_path()
         self.fonts = {}
 
     def _font(self, px):
         if px not in self.fonts:
-            font = freetype.Font(self.font_path, px)
+            font = freetype.Font(self.font_path, px, font_index=self.font_index)
             font.antialiased = False
             font.use_bitmap_strikes = True
+            # Anchor punctuation and small kana to the baseline even when
+            # FreeType falls back to a tightly cropped outline.
+            font.origin = True
             self.fonts[px] = font
         return self.fonts[px]
 
     def _write(self, surface, x, y, text, px, *, color=PAPER, gap=0):
         font = self._font(px)
+        baseline = y + px - round(px * 0.15)
         for char in text:
             if not char.isspace():
-                font.render_to(surface, (x, y), display_char(char), color)
+                font.render_to(surface, (x, baseline), display_char(char), color)
             x += (px if advance(char) == 20 else px // 2) + gap
         return x
 

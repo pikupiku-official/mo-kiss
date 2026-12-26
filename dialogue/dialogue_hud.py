@@ -2,6 +2,7 @@
 from functools import lru_cache
 import json
 import logging
+import re
 from math import cos, tau
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pygame as pg
 from core.path_utils import get_project_root
 from core.services.time_manager import WEEKDAY_NAMES
 from core.ui.classic import ClassicCanvas, PAPER
-from core.ui.pixel_text import paint_ink
+from core.ui.pixel_text import measure, paint_ink
 from .historical_weather import PERIOD_TO_HOUR
 
 
@@ -107,10 +108,32 @@ class DialogueHUD:
             x += 21
         return self.font._write(ink, x, 6, text, 14)
 
+    def _date(self, ink, date):
+        # Full-width brackets and 日 have large side bearings. Space visible
+        # strokes instead, keeping the original fixed pitch within numbers.
+        x = 10
+        previous = ""
+        for token in re.findall(r"[0-9]+|.", date):
+            tile = pg.Surface((14 * len(token), 14), pg.SRCALPHA)
+            self.font._write(tile, 0, 0, token, 14)
+            bounds = tile.get_bounding_rect()
+            if previous:
+                if token == "（" or previous == "）":
+                    x += 5
+                elif token.isdigit() or previous.isdigit():
+                    x += 3
+                else:
+                    x += 2
+            ink.blit(tile, (x, 6 + bounds.y), bounds)
+            x += bounds.width
+            previous = token
+        # Keep the clock, weather and news anchored to the original date slot.
+        return max(x + 5, 10 + measure(date) * 14 // 20)
+
     def _build(self, labels, mode, colon_on):
         day, date, clock, weather = labels
         ink = pg.Surface((640, 44), pg.SRCALPHA)
-        x = self.font._write(ink, 10, 6, date, 14)
+        x = self._date(ink, date)
         if clock:
             digits = clock if colon_on else clock.replace(":", " ")
             x = self.font._write(ink, x + 7, 6, digits, 14)

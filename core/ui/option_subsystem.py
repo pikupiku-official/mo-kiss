@@ -230,6 +230,10 @@ class OptionSubsystem:
                 self.overlay.start_close()
             elif action == "reset":
                 self.overlay.reset_to_defaults()
+            elif action == "fullscreen":
+                self.overlay.toggle_fullscreen()
+            elif action in ("Ayu", "Kappa"):
+                self.overlay.settings.set("dialogue_font", action)
             else:
                 self.overlay.begin_drag(event.pos)
         return None

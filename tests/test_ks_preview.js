@@ -25,7 +25,7 @@ test('render constants stay aligned with core/config.py', () => {
   );
 });
 
-test('preview uses the same UI image dimensions and font files as pygame', () => {
+test('preview uses the same UI image dimensions and Mokiss Gothic as pygame', () => {
   const root = path.join(__dirname, '..');
   function findAsset(...segments) {
     const candidates = [
@@ -43,9 +43,9 @@ test('preview uses the same UI image dimensions and font files as pygame', () =>
   assert.deepEqual(pngSize(findAsset('ui.text-box.png')), [1340, 288]);
   assert.deepEqual(pngSize(findAsset('ui.auto.png')), [100, 28]);
   assert.deepEqual(pngSize(findAsset('ui.skip.png')), [83, 28]);
-  for (const font of ['MPLUS1p-Medium.ttf', 'MPLUS1p-Bold.ttf', 'MPLUS1p-Regular.ttf']) {
-    assert.ok(fs.statSync(path.join(root, 'fonts', font)).size > 1_000_000);
-  }
+  const renderer = preview.CanvasRenderer.prototype;
+  assert.match(renderer.font(18, 500), /18px "Mokiss Gothic"/);
+  assert.match(renderer.font(18, 700), /700 18px "Mokiss Gothic"/);
 });
 
 test('Step editor exposes and verifies a real GitHub save path', () => {

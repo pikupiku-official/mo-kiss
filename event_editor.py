@@ -105,6 +105,7 @@ from dialogue.event_datetime import apply_event_datetime, load_event_datetime
 from core.ui.classic import CLASSIC_SIZE
 from core.event_metadata import HEROINES
 from tools.event_editor_metadata import EventForm, EventStore
+from core.path_utils import game_font_family
 from core.config import VIRTUAL_WIDTH, VIRTUAL_HEIGHT, DEBUG, USE_IR, IR_DUMP_JSON, IR_DUMP_DIR
 from core.services.bgm_manager import BGMManager
 from core.services.se_manager import SEManager
@@ -368,7 +369,7 @@ class Win2000TitleBar(QWidget):
         self._layout.setSpacing(2)
         self.title_label = QLabel(window.windowTitle())
         self.title_label.setAttribute(Qt.WA_TransparentForMouseEvents, True)
-        title_font = QFont("MS UI Gothic", 9)
+        title_font = QFont(game_font_family(), 9)
         title_font.setBold(True)
         self.title_label.setFont(title_font)
         self._layout.addWidget(self.title_label, 1)
@@ -434,7 +435,7 @@ class Win2000TitleBar(QWidget):
         )
         self._layout.setSpacing(max(2, round(button_size / 9)))
         self.setFixedHeight(button_size + vertical_margin * 2)
-        title_font = QFont("MS UI Gothic", 10 if button_size >= 24 else 9)
+        title_font = QFont(game_font_family(), 10 if button_size >= 24 else 9)
         title_font.setBold(True)
         self.title_label.setFont(title_font)
 
@@ -6109,7 +6110,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         editor_group = QGroupBox("KSファイル編集")
         editor_layout = QVBoxLayout()
         self.text_editor = KSTextEditor()
-        self.text_editor.setFont(QFont("Consolas", 11))
+        self.text_editor.setFont(QFont(game_font_family(), 11))
         self.text_editor.setAcceptRichText(False)
         self.text_editor.textChanged.connect(self.schedule_step_highlights)
         self.text_editor.textChanged.connect(self._schedule_realtime_save)
@@ -7673,6 +7674,7 @@ def main():
     try:
         app = QApplication.instance() or QApplication(sys.argv)
         apply_windows_2000_style(app)
+        app.setFont(QFont(game_font_family(), app.font().pointSize()))
         editor = EventEditorGUI()
         editor.show()
         sys.exit(app.exec_())

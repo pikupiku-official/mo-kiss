@@ -37,7 +37,6 @@ mo-kiss/
 │   ├── save/              # セーブデータ
 │   ├── current_state/     # 現在の状態
 │   └── templates/         # テンプレート
-├── fonts/                 # フォントファイル（M PLUS Rounded 1c）
 ├── images/                # 画像リソース
 ├── sounds/                # 音声リソース
 ├── events/                # イベントデータ（.ksファイル、events.csv）
@@ -99,37 +98,13 @@ python3 main.py
 
 ## フォントシステム
 
-### ⭐ 推奨：path_utils.pyを使用
-
-**クロスプラットフォーム対応のため、必ず `path_utils.py` を使用してください:**
+ゲームとエディタは端末の MS Gothic（ＭＳ ゴシック）を使用する。フォントファイルは同梱しない。Windows で日本語を表示するには `msgothic.ttc` が必要。
 
 ```python
-from path_utils import get_font_path
+from core.path_utils import game_font_path
 
-# フォントパスを取得
-font_path = get_font_path("MPLUS1p-Regular.ttf")
-
-# 使用例
-try:
-    font = pygame.font.Font(font_path, font_size)
-except Exception as e:
-    print(f"フォント読み込みエラー: {e}")
-    # フォールバック処理
-    font = pygame.font.SysFont("msgothic", font_size)
+font = pygame.font.Font(game_font_path(), font_size)
 ```
-
-### 従来のパス構築（非推奨）
-
-```python
-# ⚠️ 非推奨：モジュールによって階層が異なるため統一されていない
-project_root = os.path.dirname(os.path.dirname(__file__))
-font_dir = os.path.join(project_root, "fonts")
-font_path = os.path.join(font_dir, "MPLUS1p-Regular.ttf")
-```
-
-**注意:**
-- `"mo-kiss"` ディレクトリを重複して含めないこと
-- 新規コードでは必ず `path_utils.py` を使用すること
 
 ### フォント使用箇所
 
@@ -241,7 +216,7 @@ python3 path_utils.py
 出力例:
 ```
 プロジェクトルート: /path/to/mo-kiss
-フォントパス例: /path/to/mo-kiss/fonts/MPLUS1p-Regular.ttf
+フォントパス例: C:\Windows\Fonts\msgothic.ttc
 画像パス例: /path/to/mo-kiss/images/title.png
 OS: Windows=False, macOS=True, Linux=False
 ```
@@ -312,7 +287,6 @@ python3 event_editor_mac.py
 ## 参考リソース
 
 - [Pygame公式ドキュメント](https://www.pygame.org/docs/)
-- [M PLUS Fonts](https://github.com/coz-m/MPLUS_FONTS)
 
 ## 更新履歴
 
