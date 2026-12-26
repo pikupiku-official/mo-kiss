@@ -11,14 +11,16 @@ from .inline_markup import (
     PlainChar, RubySpan, BotenSpan,
     build_display_string, total_base_chars, get_logical_char,
 )
-import os
 from .text_layout import (
     LayoutLine, base_characters, build_layout, contains_latin, english_only,
     sentence_pause_after,
 )
-from PyQt5.QtGui import QFont, QFontDatabase
+from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import QApplication
-from core.path_utils import get_font_path
+from core.path_utils import game_font_path
+
+
+SKIP_PAGE_MS = 200
 
 
 def _font_stretch_factor():
@@ -44,7 +46,6 @@ PUNCTUATION_CLOSERS = frozenset(")）]］}｝〉》」』】〕〙〗〟'\"’�
 
 RUBY_FONT_RATIO = float(TEXT_RENDERER_CONFIG.get('ruby_font_ratio', 0.45))
 RUBY_MARGIN_PX  = int(TEXT_RENDERER_CONFIG.get('ruby_margin_px', 2))
-SERIF_FONT_FILENAME = "MPLUS1p-Medium.ttf"
 
 # A deliberately plain, late-1990s-style prompt shown beside the final glyph.
 # It is drawn separately from the dialogue surface so blinking never reflows
@@ -83,6 +84,13 @@ def _blit_ruby_justified(surface, ruby_text: str, render_fn, grid_x: int, span_w
     for s in surfs:
         surface.blit(s, (int(rx), y))
         rx += s.get_width() + gap
+
+def configure_story_text(renderer):
+    """Use the same dialogue style in the campaign and all KS previews."""
+    from core import config
+    if config.DIALOGUE_STYLE == "win95":
+        renderer.enable_win95()
+
 
 class TextRenderer:
     win95 = None
@@ -134,7 +142,7 @@ class TextRenderer:
         self.event_datetime = None
         self.weather_font_size = WEATHER_FONT_SIZE
         try:
-            weather_font_path = get_font_path("MPLUS1p-Medium.ttf")
+            weather_font_path = game_font_path()
             self.weather_font = pygame.font.Font(weather_font_path, self.weather_font_size)
         except Exception:
             self.weather_font = pygame.font.SysFont("msgothic", self.weather_font_size)
@@ -153,7 +161,7 @@ class TextRenderer:
             "ruby": self.fonts["ruby_pygame"],
         }
         self.english_font = pygame.font.Font(
-            get_font_path(ENGLISH_FONT_FILENAME), ENGLISH_FONT_SIZE
+            game_font_path(), ENGLISH_FONT_SIZE
         )
         self._layout_cache = OrderedDict()
 
@@ -313,7 +321,7 @@ class TextRenderer:
 
     def _get_dialogue_font_path(self):
         """dialogue で使うフォントファイルのパスを返す"""
-        return get_font_path(SERIF_FONT_FILENAME)
+        return game_font_path()
 
     def _get_display_lines_with_scroll(self, display_text_segment):
         """表示用テキストを折り返し、現在の最大3行セットを返す。"""
@@ -321,78 +329,18 @@ class TextRenderer:
         return select_current_line_set(wrapped_lines, self.max_display_lines)
 
     def _init_fonts(self):
-        """フォントを初期化する（PyQt5 + Pygame混在版）"""
+        path = self._get_dialogue_font_path()
         try:
-            # フォントサイズを仮想画面基準のピクセル値で指定（VIRTUAL_HEIGHTに対してスケーリング）
-            # 仮想画面基準なので、実際のウィンドウサイズに関わらず一貫したサイズ
-            name_font_size = FONT_NAME_SIZE
-            text_font_size = FONT_TEXT_SIZE
-            default_font_size = FONT_DEFAULT_SIZE
-
-            # フォントファイルのパスを設定（path_utils使用）
-            dialogue_font_path = self._get_dialogue_font_path()
-
-            fonts = {}
-            if os.path.exists(dialogue_font_path) and QApplication.instance() is None:
-                # Headless rendering uses the same bundled Pygame fonts,
-                # without asking Qt's application font database to initialize.
-                return {
-                    "name": QFont("M PLUS 1p", name_font_size),
-                    "text": QFont("M PLUS 1p", text_font_size),
-                    "name_pygame": pygame.font.Font(dialogue_font_path, name_font_size),
-                    "text_pygame": pygame.font.Font(dialogue_font_path, text_font_size),
-                    "ruby_pygame": pygame.font.Font(dialogue_font_path,
-                        max(8, int(text_font_size * RUBY_FONT_RATIO))),
-                    "default": pygame.font.SysFont(None, default_font_size),
-                }
-            
-            # PyQt5フォントの初期化
-            if os.path.exists(dialogue_font_path):
-                try:
-                    dialogue_font_id = QFontDatabase.addApplicationFont(dialogue_font_path)
-
-                    if dialogue_font_id != -1:
-                        dialogue_font_family = QFontDatabase.applicationFontFamilies(dialogue_font_id)[0]
-                        
-                        # PyQt5フォント（BacklogManager用）
-                        fonts["name"] = QFont(dialogue_font_family, name_font_size)
-                        fonts["text"] = QFont(dialogue_font_family, text_font_size)
-                        
-                        # Pygameフォント（TextRenderer用）
-                        fonts["name_pygame"] = pygame.font.Font(dialogue_font_path, name_font_size)
-                        fonts["text_pygame"] = pygame.font.Font(dialogue_font_path, text_font_size)
-                        ruby_font_size = max(8, int(text_font_size * RUBY_FONT_RATIO))
-                        fonts["ruby_pygame"] = pygame.font.Font(dialogue_font_path, ruby_font_size)
-
-                        if self.debug:
-                            print("PyQt5とPygameのdialogue用フォント読み込み成功")
-                    else:
-                        raise Exception("PyQt5フォントID取得失敗")
-                        
-                except Exception as e:
-                    if self.debug:
-                        print(f"カスタムフォント読み込み失敗: {e}")
-                    # フォールバック
-                    fonts.update(self._get_fallback_fonts(name_font_size, text_font_size, default_font_size))
-            else:
-                if self.debug:
-                    print(f"フォントファイルが見つかりません: {dialogue_font_path}")
-                # フォールバック
-                fonts.update(self._get_fallback_fonts(name_font_size, text_font_size, default_font_size))
-            
-            # デフォルトフォント
-            fonts["default"] = pygame.font.SysFont(None, default_font_size)
-            
-            return fonts
-            
-        except Exception as e:
-            print(f"フォント初期化エラー: {e}")
-            # エラーが発生した場合はフォールバック（仮想画面基準のピクセル値を使用）
-            return self._get_fallback_fonts(
-                FONT_NAME_SIZE,
-                FONT_TEXT_SIZE,
-                FONT_DEFAULT_SIZE
-            )
+            return {
+                "name": QFont("MS Gothic", FONT_NAME_SIZE),
+                "text": QFont("MS Gothic", FONT_TEXT_SIZE),
+                "name_pygame": pygame.font.Font(path, FONT_NAME_SIZE),
+                "text_pygame": pygame.font.Font(path, FONT_TEXT_SIZE),
+                "ruby_pygame": pygame.font.Font(path, max(8, int(FONT_TEXT_SIZE * RUBY_FONT_RATIO))),
+                "default": pygame.font.Font(path, FONT_DEFAULT_SIZE),
+            }
+        except (OSError, pygame.error):
+            return self._get_fallback_fonts(FONT_NAME_SIZE, FONT_TEXT_SIZE, FONT_DEFAULT_SIZE)
 
     def _init_advance_indicator_font(self):
         """Load the dialogue face at 70% for the unadorned square prompt."""
@@ -408,7 +356,7 @@ class TextRenderer:
         """フォールバックフォントを取得"""
         ruby_size = max(8, int(text_size * RUBY_FONT_RATIO))
         return {
-            "default": pygame.font.SysFont(None, default_size),
+            "default": pygame.font.SysFont("msgothic", default_size),
             "text": QFont("MS Gothic", text_size),  # PyQt5用
             "name": QFont("MS Gothic", name_size),  # PyQt5用
             "text_pygame": pygame.font.SysFont("msgothic", text_size),  # Pygame用
@@ -694,6 +642,15 @@ class TextRenderer:
             return
         try:
             from core.services.time_manager import get_time_manager
+            if self.win95:
+                from .event_datetime import EventDateTime
+                dt = self.event_datetime
+                if dt is None:
+                    tm = get_time_manager()
+                    dt = EventDateTime(tm.current_year, tm.current_month, tm.current_day, tm.current_period)
+                count = 0 if self.win95.separator else self.displayed_chars
+                return self.win95.hud.labels(dt.year, dt.month, dt.day, dt.weekday,
+                                             dt.period, count, self.historical_weather)
             time_manager = get_time_manager()
             if self.event_datetime is not None:
                 from core.services.time_manager import format_game_datetime
@@ -775,6 +732,7 @@ class TextRenderer:
 
     def toggle_auto_mode(self):
         self.auto_mode = not self.auto_mode
+        self.reset_auto_timer()
         self.reset_advance_indicator()
         if self.auto_mode:
             self.skip_mode = False  # autoモードONの時はskipモードOFF
@@ -784,6 +742,7 @@ class TextRenderer:
     
     def toggle_skip_mode(self):
         self.skip_mode = not self.skip_mode
+        self.reset_auto_timer()
         self.reset_advance_indicator()
         if self.skip_mode:
             self.auto_mode = False  # skipモードONの時はautoモードOFF
@@ -799,6 +758,8 @@ class TextRenderer:
         return (self.auto_mode or self.skip_mode) and self.is_ready_for_next
     
     def reset_auto_timer(self):
+        # Start from the actual page change. Never repay missed frames in bursts.
+        self._skip_started_at = pygame.time.get_ticks() if getattr(self, "skip_mode", False) else None
         self.is_ready_for_next = False
         self.text_complete_time = 0
         self.auto_ready_logged = False
@@ -875,9 +836,17 @@ class TextRenderer:
                 display_lines=self._wrap_text(self.current_text),
             )
         if self.win95:
+            after_separator = self.win95.separator
+            if restoring:
+                self.win95.hud.previous_chars = 0
+            elif not after_separator:
+                self.win95.hud.previous_chars += self.displayed_chars
             self.win95.begin(self.current_text, self.current_character_name, monologue,
                              force_female=self.current_force_female)
             self._start_win95_page()
+            if after_separator and self.win95.solo and not restoring:
+                # The very next update paints the first glyph on the click frame.
+                self.last_char_time -= max(1, self.char_delay)
             return
         # 現在の話者を記録
         if not hasattr(self, 'last_speaker'):
@@ -901,10 +870,7 @@ class TextRenderer:
                 current_line_count,
                 self.max_display_lines,
             )
-            self.displayed_chars = 0
-            self.last_char_time = pygame.time.get_ticks()
-            self.is_text_complete = False
-            self.reset_auto_timer()
+            self._begin_text_display()
             self.last_speaker = character_name
             self.last_force_female = bool(force_female)
             self.previous_text = text
@@ -985,6 +951,8 @@ class TextRenderer:
     def _start_win95_page(self):
         self.displayed_chars = self.win95.rows[self.win95.first].start
         self._total_base_chars = self.win95.limit
+        if self.skip_mode or self.win95.separator:
+            self.displayed_chars = self._total_base_chars
         self.is_text_complete = self.displayed_chars >= self._total_base_chars
         self.last_char_time = pygame.time.get_ticks()
         self.punctuation_waiting = False
@@ -1017,14 +985,16 @@ class TextRenderer:
     
     def update(self):
         if self.skip_mode:
-            # SKIP reveals a complete paragraph in one update, independent of
-            # frame rate. Character/CG transitions are still gated by the controller.
+            now = pygame.time.get_ticks()
             if not self.is_text_complete:
                 self.skip_text()
+                self._skip_started_at = now
+            if getattr(self, "_skip_started_at", None) is None:
+                self._skip_started_at = now
             self.punctuation_waiting = False
             self.paragraph_transition_waiting = False
             self.scroll_just_ended = False
-            self.is_ready_for_next = True
+            self.is_ready_for_next = not self.current_text or now - self._skip_started_at >= SKIP_PAGE_MS
             return
         if not self.current_text:
             # AUTO/SKIP must also cross explicit textless scenario steps.
@@ -1096,7 +1066,7 @@ class TextRenderer:
                     # バックログへの追加処理は skip_text() でのみ実行するよう変更（重複防止）
                     # update()での自動追加は無効化
 
-        elif (self.auto_mode or self.skip_mode) and self.is_text_complete and not self.is_ready_for_next:
+        elif self.auto_mode and self.is_text_complete and not self.is_ready_for_next:
             # スクロール終了直後で段落切り替え遅延が必要な場合（skipモード時は遅延なし）
             if self.scroll_just_ended and not self.paragraph_transition_waiting and not self.skip_mode:
                 self.paragraph_transition_waiting = True
@@ -1105,12 +1075,6 @@ class TextRenderer:
                 if self.debug:
                     print(f"[DELAY] スクロール終了後の段落切り替え遅延開始 ({self.paragraph_transition_delay}ms)")
                 return
-            
-            # skipモード時は即座に進行、scrollが終了した場合もskipモードなら即座に進行
-            if self.skip_mode and self.scroll_just_ended:
-                self.scroll_just_ended = False  # フラグをリセット
-                if self.debug:
-                    print("[DELAY] skipモードのため段落切り替え遅延をスキップ")
             
             # 通常の自動進行（即座に進行可能に設定）
             self.is_ready_for_next = True

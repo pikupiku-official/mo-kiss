@@ -60,6 +60,29 @@ class SEManager:
         raw_slice = raw[first:last]
         return pygame.mixer.Sound(buffer=raw_slice) if raw_slice else None
 
+    def _resolve_filename(self, filename):
+        if not filename or self.is_valid_se_filename(filename):
+            return filename
+        for ext in (".wav", ".mp3", ".ogg", ".m4a"):
+            if os.path.exists(os.path.join(self.SE_PATH, filename + ext)):
+                return filename + ext
+        return filename + ".wav"
+
+    def prepare_effects(self, steps):
+        """Decode the first distinct scripted effects without playing them."""
+        names = dict.fromkeys(
+            action["params"]["file"]
+            for step in steps for action in step.get("actions") or ()
+            if action.get("action") == "se_play" and (action.get("params") or {}).get("file")
+        )
+        for name in list(names)[:self.max_cache_size]:
+            try:
+                path = os.path.join(self.SE_PATH, self._resolve_filename(name))
+                self._get_cached_sound(path)
+            except (OSError, pygame.error) as exc:
+                if self.debug:
+                    print(f"SE preload skipped: {name} ({exc})")
+
     def play_se(self, filename, volume=0.5, frequency=1, start=0.0, end=None):
         try:
             if not pygame.mixer.get_init():
@@ -72,16 +95,7 @@ class SEManager:
                         print(f"SEManager: pygame.mixer初期化エラー: {e}")
                     return False
 
-            # 拡張子が含まれていない場合、実在する拡張子（.wav, .mp3, .ogg, .m4a）を自動補完
-            if filename and not any(filename.lower().endswith(ext) for ext in ['.mp3', '.wav', '.ogg', '.m4a']):
-                for ext in ['.wav', '.mp3', '.ogg', '.m4a']:
-                    candidate = f"{filename}{ext}"
-                    if os.path.exists(os.path.join(self.SE_PATH, candidate)):
-                        filename = candidate
-                        break
-                else:
-                    # 見つからない場合はデフォルトで.wavを付与
-                    filename = f"{filename}.wav"
+            filename = self._resolve_filename(filename)
 
             # ファイル名の有効性をチェック
             if not self.is_valid_se_filename(filename):
@@ -98,7 +112,12 @@ class SEManager:
                 return False
             
             # 効果音を読み込み
-            source_sound = pygame.mixer.Sound(se_path)
+            source_sound = self._get_cached_sound(se_path)
+            if source_sound is None:
+                return False
+            # Sound volume is shared across channels. Isolate overlapping plays.
+            if source_sound.get_num_channels() != 0:
+                source_sound = pygame.mixer.Sound(buffer=source_sound.get_raw())
             sound = self._trim_sound(source_sound, start, end)
             if sound is None:
                 return False

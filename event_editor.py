@@ -86,20 +86,23 @@ logger.info("=" * 60)
 from dialogue.dialogue_loader import DialogueLoader
 from dialogue.data_normalizer import normalize_dialogue_data
 from dialogue.ir_builder import build_ir_from_normalized, dump_ir_json, get_ir_dump_path
-from dialogue.ir_model import STANDALONE_STEP_MARKER
+from dialogue.ir_model import STANDALONE_STEP_MARKER, MONOLOGUE_SPEAKERS
+from tools.event_editor_steps import parse_editor_steps
 from dialogue.controller2 import (
     handle_events as handle_dialogue_events,
     update_game,
     draw_input_blocked_notice,
+    draw_dialogue_ui,
 )
-from dialogue.text_renderer import TextRenderer
+from dialogue.text_renderer import TextRenderer, configure_story_text
 from dialogue.character_manager import draw_characters
 from dialogue.background_manager import draw_background
 from dialogue.choice_renderer import ChoiceRenderer
 from dialogue.fade_manager import draw_fade_overlay
 from dialogue.backlog_manager import BacklogManager
 from dialogue.notification_manager import NotificationManager
-from dialogue.event_datetime import apply_event_datetime
+from dialogue.event_datetime import apply_event_datetime, load_event_datetime
+from core.ui.classic import CLASSIC_SIZE
 from core.event_metadata import HEROINES
 from tools.event_editor_metadata import EventForm, EventStore
 from core.config import VIRTUAL_WIDTH, VIRTUAL_HEIGHT, DEBUG, USE_IR, IR_DUMP_JSON, IR_DUMP_DIR
@@ -753,8 +756,7 @@ class PreviewWindow:
         self.current_file = None
         self.current_paragraph = 0
 
-        self.window_width = 960
-        self.window_height = 540
+        self.window_width, self.window_height = CLASSIC_SIZE
         self.last_activity_time = pygame.time.get_ticks() if pygame.get_init() else 0
 
     def initialize_pygame(self):
@@ -795,6 +797,7 @@ class PreviewWindow:
             dialogue_loader = DialogueLoader(DEBUG)
             image_manager = ImageManager(DEBUG)
             text_renderer = TextRenderer(self.virtual_screen, DEBUG)
+            configure_story_text(text_renderer)
             choice_renderer = ChoiceRenderer(self.virtual_screen, DEBUG)
             notification_manager = NotificationManager(self.virtual_screen, DEBUG)
             backlog_manager = BacklogManager(self.virtual_screen, text_renderer.fonts, DEBUG)
@@ -978,27 +981,7 @@ class PreviewWindow:
                 draw_characters(self.game_state)
                 draw_fade_overlay(self.game_state)
 
-                if 'image_manager' in self.game_state:
-                    image_manager = self.game_state['image_manager']
-                    images = self.game_state['images']
-                    show_text = self.game_state.get('show_text', True)
-                    image_manager.draw_ui_elements(self.virtual_screen, images, show_text)
-
-                choice_showing = False
-                if 'choice_renderer' in self.game_state:
-                    choice_renderer = self.game_state['choice_renderer']
-                    choice_showing = choice_renderer.is_choice_showing()
-
-                if 'text_renderer' in self.game_state:
-                    text_renderer = self.game_state['text_renderer']
-                    if not choice_showing:
-                        text_renderer.render_text_window(self.game_state)
-                    else:
-                        # 選択肢表示中はトーク文を隠し、日付時刻だけ表示
-                        text_renderer.render_date()
-
-                if choice_showing:
-                    choice_renderer.render()
+                draw_dialogue_ui(self.game_state, self.virtual_screen)
 
                 if 'notification_manager' in self.game_state:
                     notification_manager = self.game_state['notification_manager']
@@ -1014,7 +997,8 @@ class PreviewWindow:
             self.window.fill((0, 0, 0))
 
             if scaled_width > 0 and scaled_height > 0:
-                scaled_surface = pygame.transform.smoothscale(
+                from tools.preview_dialogue import scale_preview_frame
+                scaled_surface = scale_preview_frame(
                     self.virtual_screen,
                     (scaled_width, scaled_height)
                 )
@@ -2581,6 +2565,7 @@ class StepEditorDialog(Win2000FramelessDialog):
         self._step_index = step_index
         self._image_manager = image_manager
         self._scene_state_builder = StepSceneStateBuilder(image_manager)
+        self._event_datetime = load_event_datetime(getattr(parent, "current_event_id", None))
         self._scene_incremental_ready = False
         self._scene_last_target = None
         self._loading_step = True
@@ -3713,7 +3698,36 @@ class StepEditorDialog(Win2000FramelessDialog):
             "speaker": speaker,
             "body": body,
             "force_female": force_female,
+            "monologue": self.step.get("monologue"),
+            "previous": self._prior_narration(),
+            "clock_history": tuple(
+                step["body"].strip() for step in self._all_steps[:self._step_index or 0]
+                if step.get("body") and step["body"].strip() != "＿＿＿"
+            ),
+            "event_datetime": self._event_datetime,
         }
+
+    def _prior_narration(self):
+        """Only a contiguous run of narration can survive onto the current page."""
+        def breaks_page(actions):
+            return any(re.match(r"^\[?(?:fadeout|choice(?:_\d+)?|scroll-stop)\b", a.strip(), re.I)
+                       for a in actions)
+
+        if breaks_page(self.get_actions()):
+            return ()
+        previous = []
+        for index in reversed(range(min(self._step_index or 0, len(self._all_steps)))):
+            step = self._all_steps[index]
+            if step.get("has_scroll_stop") or step.get("standalone"):
+                break
+            if step.get("body"):
+                speaker = step.get("speaker", "")
+                if not step.get("monologue", speaker in MONOLOGUE_SPEAKERS):
+                    break
+                previous.append((speaker, step["body"], bool(step.get("force_female"))))
+            if index < len(self._all_step_actions) and breaks_page(self._all_step_actions[index]):
+                break
+        return tuple(reversed(previous))
 
     def _on_scene_dialogue_changed(self, speaker, body):
         """Persist direct text-object edits into the normal dialogue fields."""
@@ -4587,7 +4601,8 @@ class StepEditorDialog(Win2000FramelessDialog):
     def _final_preview_cache_key(self):
         if self._step_index is None:
             return None
-        return self._step_index, self._current_step_signature()
+        return (self._step_index, self._current_step_signature(), self.step.get("monologue"),
+                self._prior_narration())
 
     def _restore_cached_final_preview(self):
         cache_key = self._final_preview_cache_key()
@@ -6548,113 +6563,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         self.text_editor.setExtraSelections(selections)
 
     def _parse_steps_from_ks_text(self, text):
-        """KSテキストを簡易解析してstepの行範囲を算出"""
-        lines = text.splitlines()
-        steps = []
-        pending_action_lines = []
-        last_speaker_line = None
-        last_speaker = ""
-        def add_step(
-            start_line,
-            end_line,
-            speaker="",
-            body="",
-            has_scroll_stop=False,
-            dialogue_line=None,
-            force_female=False,
-            standalone=False,
-        ):
-            step_index = len(steps)
-            steps.append(
-                {
-                    "step_index": step_index,
-                    "start_line": start_line,
-                    "end_line": end_line,
-                    "speaker": speaker,
-                    "body": body,
-                    "has_scroll_stop": has_scroll_stop,
-                    "force_female": force_female,
-                    "dialogue_line": dialogue_line,
-                    "memo": "",
-                    "standalone": bool(standalone),
-                }
-            )
-
-        def flush_actions(end_line, standalone=False):
-            nonlocal pending_action_lines
-            if pending_action_lines:
-                add_step(
-                    min(pending_action_lines),
-                    end_line,
-                    standalone=standalone,
-                )
-                pending_action_lines = []
-
-        for i, raw_line in enumerate(lines):
-            line = raw_line.strip()
-            if not line:
-                continue
-            if line.lower() == STANDALONE_STEP_MARKER:
-                flush_actions(i, standalone=True)
-                continue
-            if line.startswith(";"):
-                continue
-
-            if line.startswith("//") and line.endswith("//") and len(line) > 4:
-                last_speaker_line = i
-                last_speaker = line.strip("/").strip()
-                continue
-
-            if line.startswith("[") and line.endswith("]"):
-                tag_body = line[1:-1].strip()
-                tag_name = tag_body.split()[0].lower() if tag_body else ""
-
-                if tag_name in ("if", "endif", "flag_set", "choice", "event_control"):
-                    start_line = min(pending_action_lines + [i]) if pending_action_lines else i
-                    add_step(start_line, i)
-                    pending_action_lines = []
-                elif tag_name == "scroll-stop":
-                    if steps:
-                        prev = steps[-1]
-                        prev["end_line"] = max(prev["end_line"], i)
-                        prev["has_scroll_stop"] = True
-                    else:
-                        add_step(i, i)
-                else:
-                    pending_action_lines.append(i)
-                continue
-
-            if "「" in line and "」" in line:
-                body = ""
-                has_scroll_stop = "[scroll-stop]" in line
-                force_female = "[female]" in line
-                start_idx = line.find("「")
-                end_idx = line.rfind("」")
-                if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
-                    body = line[start_idx + 1 : end_idx]
-
-                start_line = i
-                if pending_action_lines:
-                    start_line = min(start_line, min(pending_action_lines))
-                if last_speaker_line is not None:
-                    start_line = min(start_line, last_speaker_line)
-                add_step(
-                    start_line,
-                    i,
-                    speaker=last_speaker,
-                    body=body,
-                    has_scroll_stop=has_scroll_stop,
-                    dialogue_line=i,
-                    force_female=force_female,
-                )
-                pending_action_lines = []
-                last_speaker_line = None
-                continue
-
-        if pending_action_lines:
-            add_step(min(pending_action_lines), max(pending_action_lines))
-
-        return steps
+        return parse_editor_steps(text)
 
     def _find_step_for_line(self, line_number):
         """行番号から該当stepを取得する"""
@@ -7099,6 +7008,7 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         request = {
             "request_id": request_id,
             "source_path": source_path,
+            "event_id": self.current_event_id,
             "step_index": step_index + 1,
             "out_path": out_path,
             "dialog": dialog,
@@ -7170,12 +7080,12 @@ class EventEditorGUI(Win2000FramelessMainWindow):
         payload = {
             "request_id": request["request_id"],
             "source_path": request["source_path"],
-            "event_id": self.current_event_id,
+            "event_id": request["event_id"],
             "step_index": request["step_index"],
             "out_path": request["out_path"],
             # ゲーム画面の仮想解像度は4:3。16:9へ直接リサイズすると
             # スクリーンショット内の背景・立ち絵・UIが横に引き伸ばされる。
-            "output_size": [640, 480],
+            "output_size": list(CLASSIC_SIZE),
         }
         # Keep the JSON-line protocol ASCII-safe. Windows child processes can
         # otherwise decode a UTF-8 workspace path with the active ANSI code

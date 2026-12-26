@@ -152,6 +152,17 @@ def advance_dialogue_ir(game_state):
         return False
 
     next_index = game_state.get("ir_step_index", -1) + 1
+    page = getattr(game_state.get("text_renderer"), "win95", None)
+    if 0 < next_index < len(steps) and getattr(page, "separator", False):
+        # Consecutive identical blank beats have one visible wait. Never
+        # bypass a step with an action, even if its text is also a separator.
+        previous = steps[next_index - 1].get("text")
+        if previous and previous.get("body") == "＿＿＿":
+            while next_index < len(steps):
+                candidate = steps[next_index]
+                if candidate.get("actions") or candidate.get("text") != previous:
+                    break
+                next_index += 1
     if next_index >= len(steps):
         return False
 
@@ -207,40 +218,10 @@ def advance_dialogue_ir(game_state):
                 continue
             _ir_dispatch_action(game_state, action)
 
-    text = step.get("text") if isinstance(step, dict) else None
-    if text:
-        speaker = text.get("speaker")
-        body = text.get("body", "")
-        should_scroll = bool(text.get("scroll", False))
-        text_renderer = game_state.get("text_renderer")
-        if text_renderer:
-            active_characters = game_state.get("active_characters", [])
-            if isinstance(active_characters, dict):
-                active_characters = list(active_characters.keys())
-            text_renderer.set_dialogue(
-                body,
-                speaker,
-                should_scroll=should_scroll,
-                background=None,
-                active_characters=active_characters,
-                force_female=bool(text.get("force_female", False)),
-                monologue=text.get("monologue"),
-            )
-        return True
-
-    if isinstance(step, dict) and step.get("standalone"):
-        text_renderer = game_state.get("text_renderer")
-        if text_renderer:
-            active_characters = game_state.get("active_characters", [])
-            if isinstance(active_characters, dict):
-                active_characters = list(active_characters.keys())
-            text_renderer.set_dialogue(
-                "",
-                "",
-                should_scroll=False,
-                background=None,
-                active_characters=active_characters,
-            )
+    if step.get("text") or step.get("standalone"):
+        present_step_text(game_state, step)
+        if step.get("text"):
+            return True
         if game_state.get("ir_anim_pending"):
             game_state["ir_waiting_for_anim"] = True
         return True
@@ -252,6 +233,24 @@ def advance_dialogue_ir(game_state):
         return advance_dialogue_ir(game_state)
 
     return True
+
+def present_step_text(game_state, step):
+    """Apply a single IR utterance or a standalone blank to the shared renderer."""
+    renderer = game_state.get("text_renderer")
+    if renderer is None:
+        return
+    text = step.get("text") or {}
+    characters = game_state.get("active_characters", [])
+    renderer.set_dialogue(
+        text.get("body", ""),
+        text.get("speaker", ""),
+        should_scroll=bool(text.get("scroll", False)),
+        background=None,
+        active_characters=list(characters) if isinstance(characters, dict) else characters,
+        force_female=bool(text.get("force_female", False)),
+        monologue=text.get("monologue"),
+    )
+
 
 def _ir_dispatch_action(game_state, action):
     action_type = action.get("action")
@@ -353,6 +352,9 @@ def _ir_handle_choice(game_state, params):
         return
     choice_renderer = game_state.get("choice_renderer")
     if choice_renderer:
+        renderer = game_state.get("text_renderer")
+        if getattr(renderer, "skip_mode", False):
+            renderer.toggle_skip_mode()
         choice_renderer.show_choices(options)
 
 def _ir_compute_character_placement(char_img, show_x, show_y, size):

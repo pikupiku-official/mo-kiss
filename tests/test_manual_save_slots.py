@@ -131,6 +131,23 @@ def test_slot_preview_keeps_four_by_three_aspect_ratio():
     assert preview_rect.width * 3 == preview_rect.height * 4
 
 
+def test_slot_pixels_and_hit_targets_match_at_both_resolutions():
+    pygame.init()
+    frames = []
+    for size in ((640, 480), (1440, 1080)):
+        screen = pygame.display.set_mode(size)
+        slots = SaveSlotScreen(screen, mode="save", save_manager=_SlotManager())
+        slots.render()
+        frame = pygame.transform.scale(screen, (640, 480))
+        frames.append(pygame.image.tobytes(frame, "RGB"))
+        for i in range(10):
+            pos = (size[0] // 4, round((105 + i * 30) * size[1] / 480))
+            assert slots.choice_list.choice_at(pos) == i
+            row = frame.subsurface((34, 94 + i * 30, 240, 22))
+            assert any(pygame.image.tobytes(row, "RGB"))
+    assert frames[0] == frames[1]
+
+
 class _Scroll:
     def __init__(self):
         self.scroll_mode = False

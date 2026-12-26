@@ -9,8 +9,8 @@ os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 import pygame
 import pytest
 
-from core.config import ENGLISH_FONT_FILENAME, ENGLISH_FONT_SIZE, FONT_EFFECTS, TEXT_COLOR
-from core.path_utils import get_font_path
+from core.config import ENGLISH_FONT_SIZE, FONT_EFFECTS, TEXT_COLOR
+from core.path_utils import game_font_path
 from dialogue.backlog_manager import BacklogManager
 from dialogue.font_effects import render_text_with_effects
 from dialogue.text_layout import base_characters, build_layout, english_only, sentence_pause_after
@@ -108,10 +108,10 @@ LONG_TEXT = ('The rain had finally stopped, but the street was still empty. '
              'someone had been waiting there all night. ') * 3
 
 
-def test_real_font_has_natural_width_and_mixed_text_retains_legacy_font(renderer):
+def test_fixed_width_english_and_mixed_japanese_grid(renderer):
     narrow = renderer._get_text_layout('iii').lines[0].width
     wide = renderer._get_text_layout('WWW').lines[0].width
-    assert wide > narrow * 2
+    assert wide == narrow
     mixed = renderer._get_text_layout('彼は Good morning と言った。')
     assert not mixed.english
     assert all(g.x == i * renderer.text_grid_width()
@@ -150,7 +150,9 @@ def test_glyph_overflow_survives_processing_and_line_edges(renderer, text):
     margin = renderer._layout_line_render_padding(line)
     # Resampling and the black outline can extend beyond the layout advance.
     # Retain those pixels on both sides, with transparent room outside them.
-    assert 0 < bounds.left < margin
+    assert 0 < bounds.left < margin + line.width
+    if text == "W":
+        assert bounds.left < margin
     assert margin + line.width < bounds.right < image.get_width()
     assert 0 < bounds.top < bounds.bottom < image.get_height()
 
@@ -171,12 +173,11 @@ def test_next_letter_outline_does_not_erase_existing_strokes(renderer, text):
     assert checked > 0
 
 
-def test_english_uses_the_bundled_rounded_gothic_font(renderer):
-    assert ENGLISH_FONT_FILENAME == 'MPLUSRounded1c-Medium.ttf'
-    rounded = pygame.font.Font(get_font_path('MPLUSRounded1c-Medium.ttf'), ENGLISH_FONT_SIZE)
+def test_english_uses_the_game_font(renderer):
+    expected = pygame.font.Font(game_font_path(), ENGLISH_FONT_SIZE)
     text = 'Round glyphs: Good morning!'
     assert pygame.image.tobytes(renderer.english_font.render(text, True, TEXT_COLOR), 'RGBA') == (
-        pygame.image.tobytes(rounded.render(text, True, TEXT_COLOR), 'RGBA'))
+        pygame.image.tobytes(expected.render(text, True, TEXT_COLOR), 'RGBA'))
 
 
 def test_english_tracking_separates_glyphs_without_adding_a_trailing_gap(renderer):

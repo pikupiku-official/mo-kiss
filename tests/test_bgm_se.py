@@ -201,11 +201,32 @@ class TestBgmSe(unittest.TestCase):
         self.assertEqual(manager.current_volume, 0.37)
         self.assertEqual(manager.target_volume, 0.37)
 
+    def test_scripted_se_is_decoded_once_and_overlapping_volume_is_independent(self):
+        manager = SEManager()
+        action = {"action": "se_play", "params": {"file": "step"}}
+        first, second = mock.Mock(), mock.Mock()
+        first.get_num_channels.side_effect = [0, 1]
+        with (
+            mock.patch("core.services.se_manager.pygame.mixer.get_init", return_value=True),
+            mock.patch("core.services.se_manager.os.path.exists", return_value=True),
+            mock.patch("core.services.se_manager.pygame.mixer.Sound", side_effect=[first, second]) as decode,
+            mock.patch("core.services.se_manager.get_settings_manager"),
+        ):
+            manager.prepare_effects([{"actions": [action, action]}])
+            first.play.assert_not_called()
+            manager.play_se("step", 0.3)
+            decode.assert_called_once_with(os.path.join(manager.SE_PATH, "step.wav"))
+            manager.play_se("step", 0.8)
+            decode.assert_called_with(buffer=first.get_raw.return_value)
+            first.set_volume.assert_called_once_with(0.3)
+            second.set_volume.assert_called_once_with(0.8)
+
     def test_se_manager_initializes_mixer_before_preview_playback(self):
         manager = SEManager(debug=False)
         sound = mock.Mock()
         channel = mock.Mock()
         sound.play.return_value = channel
+        sound.get_num_channels.return_value = 0
         with (
             mock.patch("core.services.se_manager.pygame.mixer.get_init", return_value=None),
             mock.patch("core.services.se_manager.pygame.mixer.init") as mixer_init,

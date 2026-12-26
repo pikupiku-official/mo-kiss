@@ -22,6 +22,24 @@ def reports(monkeypatch):
     return rows
 
 
+def test_hourglass_refreshes_without_a_new_progress_segment(monkeypatch):
+    pygame.init()
+    pygame.display.set_mode((640, 480))
+    ticks = 0
+    frames = []
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: ticks)
+    monkeypatch.setattr(pygame.mouse, "get_pos", lambda: (55, 50))
+    try:
+        with loading_screen.loading_progress(
+            "Loading", pygame.Surface((640, 480)), present=lambda: frames.append(ticks)
+        ):
+            for ticks in (1, 50, 100, 105, 200):
+                loading_screen.report_loading_progress(1)
+            assert frames == [0, 100, 200]
+    finally:
+        pygame.quit()
+
+
 def test_progress_does_not_regress_or_outlive_its_loading_screen(reports):
     with loading_screen.loading_progress("Loading"):
         loading_screen.report_loading_progress(42.8)
@@ -74,27 +92,45 @@ def test_preparing_character_images_reports_intermediate_work(reports):
     assert len(state["_character_images"].images) == 3
 
 
-def test_percentage_is_drawn_below_the_loading_message_and_preserves_quit(monkeypatch):
+def test_segmented_progress_uses_presenter_and_preserves_quit(monkeypatch):
     pygame.init()
-    screen = pygame.display.set_mode((960, 720))
-    monkeypatch.setattr(loading_screen, "_loading_screen", None)
+    pygame.display.set_mode((648, 509))
+    stage = pygame.Surface((1440, 1080))
+    frames = []
+
+    def present():
+        frames.append(pygame.transform.scale(stage, (640, 480)))
+        return True
+
     try:
-        painter = loading_screen.get_loading_screen(screen)
-        painter.show("Loading")
-        no_percent = pygame.image.tobytes(screen, "RGB")
         pygame.event.clear()
         pygame.event.post(pygame.event.Event(pygame.QUIT))
-        painter.show("Loading", progress=42)
-        assert pygame.image.tobytes(screen, "RGB") != no_percent
-        expected = painter.font.render("42%", True, painter.text_color)
-        message = painter.font.render("Loading", True, painter.text_color)
-        message_rect = message.get_rect(center=screen.get_rect().center)
-        area = expected.get_rect(midtop=(480, message_rect.bottom + 20))
-        composited = pygame.Surface(expected.get_size())
-        composited.fill(painter.background_color)
-        composited.blit(expected, (0, 0))
-        # Compare the actual displayed percent pixels, rather than a render call.
-        assert pygame.image.tobytes(screen.subsurface(area), "RGB") == pygame.image.tobytes(composited, "RGB")
+        with loading_screen.loading_progress(loading_screen.event_loading_label, stage, present=present):
+            for n in (10, 50, 51, 95):
+                loading_screen.report_loading_progress(n)
+        assert len(frames) == 5
+        for frame, expected in zip(frames, (0, 2, 12, 22, 24)):
+            assert sum(frame.get_at((201 + i * 10, 238)).r == 255 for i in range(24)) == expected
+        def tip_pixels(frame):
+            return pygame.image.tobytes(frame.subsurface((0, 285, 640, 60)), "RGB")
+        assert any(tip_pixels(frames[0]))
+        assert len({tip_pixels(frame) for frame in frames}) == 1
         assert pygame.event.peek(pygame.QUIT)
     finally:
         pygame.quit()
+
+
+def test_loading_tip_cycles_and_width(monkeypatch):
+    from core.ui import loading_tips
+    monkeypatch.setattr(loading_tips, "_remaining", [])
+    monkeypatch.setattr(loading_tips, "_last", None)
+    tips = [loading_tips.next_tip() for _ in range(20)]
+    assert len(set(tips[:10])) == len(set(tips[10:])) == 10
+    assert tips[9] != tips[10]
+    pygame.font.init()
+    face = loading_screen.PixelText()
+    for tip in tips:
+        lines = loading_screen.tip_lines(tip)
+        assert "".join(lines) == tip
+        assert len(lines) <= 2
+        assert all(face.label(line, size=18).get_width() <= 592 for line in lines)

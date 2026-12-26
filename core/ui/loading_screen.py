@@ -4,144 +4,101 @@
 """
 
 import pygame
-import os
-import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
-from core.path_utils import get_project_root
+from core.runtime.game_cursor import FRAME_MS
+from core.ui.classic import CLASSIC_SIZE, ClassicCanvas
+from core.ui.pixel_text import BODY_SIZE, LINE_HEIGHT, NAME_SIZE, PixelText, measure
+from core.ui.loading_tips import next_tip
+
+
+SEGMENTS = 24
+
+
+def segments_filled(progress):
+    if progress is None:
+        return None
+    return min(SEGMENTS, max(0, int(progress) * SEGMENTS // 100))
+
+
+def tip_lines(text):
+    """Balance long tips at a Japanese phrase boundary where possible."""
+    if measure(text) * NAME_SIZE // BODY_SIZE <= 588:
+        return (text,)
+    breaks = [i for i in range(1, len(text))
+              if text[i - 1] in "、。！？" and
+              max(measure(text[:i]), measure(text[i:])) * NAME_SIZE // BODY_SIZE <= 588]
+    split = min(breaks or range(1, len(text)),
+                key=lambda i: abs(measure(text[:i]) - measure(text[i:])))
+    return text[:split], text[split:]
+
 
 class LoadingScreen:
-    """ローディング画面を管理するクラス"""
-    
-    def __init__(self, screen):
-        """
-        Args:
-            screen: pygame.display.set_mode()で作成されたスクリーンオブジェクト
-        """
-        self.screen = screen
-        self.font = None
-        self.background_color = (0, 0, 0)  # 真っ黒
-        self.text_color = (255, 255, 255)  # 白文字
-        self.font_size = 48
-        self._initialize_font()
-        
-    def _initialize_font(self):
-        """日本語対応フォントを初期化"""
-        font_dir = os.path.join(get_project_root(), "fonts")
-        font_initialized = False
-        
-        # 第1段階: プロジェクト専用フォント (M PLUS Rounded 1c)
-        try:
-            project_font_path = os.path.join(font_dir, "MPLUSRounded1c-Regular.ttf")
-            project_font_path = os.path.abspath(project_font_path)
-            
-            if os.path.exists(project_font_path):
-                test_font = pygame.font.Font(project_font_path, 16)
-                test_surface = test_font.render('テスト', True, (0, 0, 0))
-                
-                if test_surface.get_width() > 10:
-                    self.font = pygame.font.Font(project_font_path, self.font_size)
-                    font_initialized = True
-                    print("ローディング画面: プロジェクト専用フォント (M PLUS Rounded 1c) を使用")
-        except Exception as e:
-            print(f"ローディング画面: プロジェクトフォント読み込みエラー: {e}")
-        
-        # 第2段階: プラットフォーム固有のフォント
-        if not font_initialized:
-            platform = sys.platform.lower()
-            if 'win' in platform:
-                platform_fonts = ['yugothi', 'meiryo', 'msgothic']
-            elif 'darwin' in platform:
-                platform_fonts = ['hiraginokakugothicpronw3', 'hiraginokakugothicpro']
-            else:  # Linux
-                platform_fonts = ['notosanscjk', 'takao', 'vlgothic']
-            
-            for font_name in platform_fonts:
-                try:
-                    test_font = pygame.font.SysFont(font_name, 16)
-                    test_surface = test_font.render('テスト', True, (0, 0, 0))
-                    if test_surface.get_width() > 5:
-                        self.font = pygame.font.SysFont(font_name, self.font_size)
-                        font_initialized = True
-                        print(f"ローディング画面: プラットフォーム固有フォント ({font_name}) を使用")
-                        break
-                except Exception:
-                    continue
-        
-        # 第3段階: 利用可能フォントから日本語対応を検索
-        if not font_initialized:
-            try:
-                available_fonts = pygame.font.get_fonts()
-                japanese_keywords = ['hiragino', 'gothic', 'meiryo', 'yu', 'noto', 'sans', 'mincho']
-                
-                for keyword in japanese_keywords:
-                    matching_fonts = [f for f in available_fonts if keyword in f.lower()]
-                    for font_name in matching_fonts:
-                        try:
-                            test_font = pygame.font.SysFont(font_name, 16)
-                            test_surface = test_font.render('あ', True, (0, 0, 0))
-                            if test_surface.get_width() > 5:
-                                self.font = pygame.font.SysFont(font_name, self.font_size)
-                                font_initialized = True
-                                print(f"ローディング画面: 動的検索フォント ({font_name}) を使用")
-                                break
-                        except Exception:
-                            continue
-                    if font_initialized:
-                        break
-            except Exception:
-                pass
-        
-        # 第4段階: デフォルトフォント（フォールバック）
-        if not font_initialized:
-            print("ローディング画面: 警告: 適切な日本語フォントが見つかりません。デフォルトフォントを使用します。")
-            try:
-                self.font = pygame.font.Font(None, self.font_size)
-            except Exception:
-                # 最終的なフォールバック
-                default_font = pygame.font.get_default_font()
-                self.font = pygame.font.Font(default_font, self.font_size)
-    
-    def show(self, message="読み込み中...", progress=None):
-        """
-        ローディング画面を表示
-        
-        Args:
-            message (str): 表示するメッセージ（デフォルト: "読み込み中..."）
-        """
-        # 画面を真っ黒にクリア
-        self.screen.fill(self.background_color)
-        
-        # テキストを描画
-        if self.font:
-            text_surface = self.font.render(message, True, self.text_color)
-            
-            # 画面中央に配置
-            screen_rect = self.screen.get_rect()
-            text_rect = text_surface.get_rect(center=screen_rect.center)
-            
-            self.screen.blit(text_surface, text_rect)
+    """Render into the game canvas. Only the window controller owns the outer frame."""
 
-            if progress is not None:
-                percent = max(0, min(100, int(progress)))
-                progress_surface = self.font.render(f"{percent}%", True, self.text_color)
-                progress_rect = progress_surface.get_rect(
-                    midtop=(screen_rect.centerx, text_rect.bottom + 20)
-                )
-                self.screen.blit(progress_surface, progress_rect)
-        
-        # 画面更新
-        pygame.display.flip()
-        # Keep the window responsive during synchronous image preparation.
-        # Pumping preserves QUIT and window events for the application loop.
+    def __init__(self, screen, present=None):
+        self.screen = screen
+        self.present = present
+        self.typeface = PixelText()
+        self._last_frame = None
+        self._last_present_ms = 0
+        self.canvas = pygame.Surface(CLASSIC_SIZE)
+        self.tip = None
+
+    def draw(self, message, progress, tip):
+        self.canvas.fill("black")
+
+        def center(text, y, size):
+            label = self.typeface.label(text, size=size)
+            self.canvas.blit(label, label.get_rect(center=(320, y)))
+
+        center(message, 240 - LINE_HEIGHT if progress is not None else 240, BODY_SIZE)
         if progress is not None:
-            pygame.event.pump()
-    
+            filled = segments_filled(progress)
+            step = BODY_SIZE // 2
+            left = 320 - SEGMENTS * step // 2
+            pygame.draw.rect(self.canvas, "white", (left - 2, 230, SEGMENTS * step + 4, BODY_SIZE), 1)
+            for n in range(filled):
+                self.canvas.fill("white", (left + 1 + n * step, 233, step - 2, BODY_SIZE - 6))
+        if tip:
+            for i, line in enumerate(tip_lines(tip)):
+                center(line, 300 + i * LINE_HEIGHT, NAME_SIZE)
+        return self.canvas
+
+    def _present(self):
+        self.screen.blit(ClassicCanvas.scale_for_stage(self.canvas, self.screen.get_size()), (0, 0))
+        self._last_present_ms = pygame.time.get_ticks()
+        self._last_mouse = pygame.mouse.get_pos()
+        if self.present is None or self.present():
+            pygame.display.flip()
+        pygame.event.pump()
+
+    def refresh_cursor(self):
+        """Keep the software cursor moving even between progress segments."""
+        pygame.event.pump()
+        if self.present is None or self._last_frame is None:
+            return
+        elapsed = pygame.time.get_ticks() - self._last_present_ms
+        if elapsed >= FRAME_MS or (elapsed >= 16 and pygame.mouse.get_pos() != self._last_mouse):
+            self._present()
+
+    def show(self, message="読み込み中・・・", progress=None):
+        if progress is not None and (progress == 0 or self.tip is None):
+            self.tip = next_tip()
+        # Progress callbacks arrive for each percent. Redraw only visible changes.
+        frame = (message, self.tip, segments_filled(progress))
+        if frame == self._last_frame and progress not in (None, 0, 100):
+            self.refresh_cursor()
+            return
+        self._last_frame = frame
+        self.draw(message, progress, self.tip if progress is not None else None)
+        self._present()
+
     def hide(self):
-        """ローディング画面を終了（画面をクリア）"""
-        self.screen.fill(self.background_color)
-        pygame.display.flip()
-    
+        self._last_frame = None
+        self.canvas.fill("black")
+        self._present()
+
     def update_message(self, message):
         """メッセージを更新して再描画"""
         self.show(message)
@@ -158,11 +115,19 @@ def get_loading_screen(screen=None):
         _loading_screen.screen = screen
     return _loading_screen
 
-def show_loading(message="読み込み中...", screen=None, progress=None):
+def show_loading(message="読み込み中・・・", screen=None, progress=None):
     """簡単にローディング画面を表示する便利関数"""
     loading_screen = get_loading_screen(screen)
     if loading_screen:
         loading_screen.show(message, progress=progress)
+
+
+def event_loading_label(percent):
+    if percent < 10:
+        return "シナリオを読み込み中・・・"
+    if percent < 95:
+        return "画像を読み込み中・・・"
+    return "効果音を読み込み中・・・"
 
 
 class _LoadingProgress:
@@ -176,16 +141,20 @@ class _LoadingProgress:
         if percent != self.percent:
             self.percent = percent
             if self.screen is not None:
-                self.screen.show(self.message, progress=percent)
+                label = self.message(percent) if callable(self.message) else self.message
+                self.screen.show(label, progress=percent)
+        elif isinstance(self.screen, LoadingScreen):
+            self.screen.refresh_cursor()
 
 
 _active_progress = ContextVar("loading_progress", default=None)
 
 
 @contextmanager
-def loading_progress(message="読み込み中...", screen=None):
+def loading_progress(message="読み込み中・・・", screen=None, *, present=None):
     """Show measured progress only for the active loading transition."""
-    progress = _LoadingProgress(get_loading_screen(screen), message)
+    painter = LoadingScreen(screen, present) if present is not None else get_loading_screen(screen)
+    progress = _LoadingProgress(painter, message)
     token = _active_progress.set(progress)
     try:
         progress.update(0)

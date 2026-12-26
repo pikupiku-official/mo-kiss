@@ -6,12 +6,19 @@ pixels and source dimensions. Preparation runs while the loading screen is up.
 """
 
 from collections import OrderedDict, deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from threading import current_thread, main_thread
 from typing import NamedTuple
 from dataclasses import dataclass
 import math
 
 import pygame
+import numpy as np
+
+try:
+    import cv2
+except (ImportError, OSError):
+    cv2 = None
 
 from core.config import SCALE, VIRTUAL_HEIGHT
 from core.ui.loading_screen import report_loading_progress
@@ -61,6 +68,30 @@ def image_pixels(image, position):
 
 def character_scale(geometry, zoom):
     return float(zoom) * (VIRTUAL_HEIGHT / geometry.get_height()) * SCALE
+
+
+def _filter_character(pixels):
+    """Low-pass a compact pose once before the 1440 -> 640 point sample."""
+    if pixels.get_bytesize() != 4 or pixels.get_masks()[3] != 0xff000000:
+        return pixels
+    # Premultiply so transparent RGB does not bleed into hair and facial lines.
+    raw = np.frombuffer(pixels.get_view("0"), np.uint8).reshape(
+        pixels.get_height(), pixels.get_width(), 4)
+    if cv2 is not None:
+        premul = cv2.cvtColor(raw, cv2.COLOR_RGBA2mRGBA)
+        cv2.GaussianBlur(premul, (3, 3), 0, dst=premul, borderType=cv2.BORDER_REPLICATE)
+        cv2.cvtColor(premul, cv2.COLOR_mRGBA2RGBA, dst=raw)
+    else:
+        values = raw.astype(np.uint16)
+        values[:, :, :3] = (values[:, :, :3] * values[:, :, 3:] + 127) // 255
+        for axis in (0, 1):
+            v = values.swapaxes(0, axis)
+            pad = np.pad(v, ((1, 1), (0, 0), (0, 0)), mode="edge")
+            v[:] = (pad[:-2] + 2 * v + pad[2:] + 2) // 4
+        alpha = np.maximum(values[:, :, 3:], 1)
+        raw[:, :, :3] = (values[:, :, :3] * 255 + alpha // 2) // alpha
+        raw[:, :, 3:] = values[:, :, 3:]
+    return pixels
 
 
 class CharacterImages:
@@ -135,7 +166,7 @@ class CharacterImages:
         # One transparent border pixel preserves filtered edges when this
         # rendition is used as the source for an intermediate zoom size.
         bounds = bounds.inflate(2, 2).clip(scaled.get_rect()) if bounds else pygame.Rect(0, 0, 1, 1)
-        return CharacterImage(scaled.subsurface(bounds).copy(), bounds, size)
+        return CharacterImage(_filter_character(scaled.subsurface(bounds).copy()), bounds, size)
 
     def _store(self, identity, image):
         cost = image.pixels.get_pitch() * image.pixels.get_height()
@@ -190,6 +221,11 @@ class CharacterImages:
             submit_next(executor)
             while pending:
                 future = pending.popleft()
+                # Keep Windows servicing its cursor and window messages during
+                # long decodes. Leave clicks, key releases and QUIT in the queue.
+                if current_thread() is main_thread() and pygame.display.get_init():
+                    while not wait((future,), timeout=0.016).done:
+                        pygame.event.pump()
                 for identity, image in future.result():
                     self._store(identity, image)
                 del future

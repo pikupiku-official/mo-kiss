@@ -319,7 +319,7 @@ def test_text_object_parts_are_editable_on_canvas_and_sync_dialogue_fields():
     assert changes[-1] == ("A", "画面上で変更")
     body_item.setPos(100, 100)
     body_item.setScale(2.0)
-    assert body_item.pos().x() == 298 and body_item.pos().y() == 758
+    assert body_item.pos() == QPointF(34 * VIRTUAL_WIDTH / 640, 382 * VIRTUAL_HEIGHT / 480)
     assert body_item.scale() == 1.0
 
 

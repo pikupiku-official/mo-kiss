@@ -1,9 +1,8 @@
 ﻿import pygame
-import os
 from core.config import *
 from .font_effects import get_grid_char_width, render_text_with_effects
 from .name_manager import get_name_manager
-from PyQt5.QtGui import QFont, QFontDatabase
+from PyQt5.QtGui import QFont
 from PyQt5.QtWidgets import QApplication
 
 class ChoiceRenderer:
@@ -200,87 +199,21 @@ class ChoiceRenderer:
         return base_x, base_y
         
     def _init_fonts(self):
-        """text_rendererと同じフォント設定を使用"""
+        from core.path_utils import game_font_path
+        path = game_font_path()
         try:
-            # フォントサイズを仮想画面基準のピクセル値で指定（text_rendererと同じ）
-            text_font_size = FONT_TEXT_SIZE
-            default_font_size = FONT_DEFAULT_SIZE
-            
-            # フォントファイルのパスを設定（プロジェクトルートから）
-            from core.path_utils import get_project_root
-            project_root = get_project_root()
-            font_dir = os.path.join(project_root, "fonts")
-            medium_font_path = os.path.join(font_dir, "MPLUS1p-Medium.ttf")
+            return {
+                "text": QFont("MS Gothic", FONT_TEXT_SIZE),
+                "text_pygame": pygame.font.Font(path, FONT_TEXT_SIZE),
+                "default": pygame.font.Font(path, FONT_DEFAULT_SIZE),
+            }
+        except (OSError, pygame.error):
+            return self._get_fallback_fonts(FONT_TEXT_SIZE, FONT_DEFAULT_SIZE)
 
-            fonts = {}
-            
-            # PyQt5フォントの初期化
-            if os.path.exists(medium_font_path):
-                try:
-                    # Headless tests deliberately run without QApplication.
-                    # Pygame rendering does not need Qt's font database, and
-                    # calling QFontDatabase without an application aborts the
-                    # process before Python can raise an exception.
-                    if QApplication.instance() is None:
-                        fonts["text"] = QFont("M PLUS 1p", text_font_size)
-                        fonts["text_pygame"] = pygame.font.Font(
-                            medium_font_path, text_font_size
-                        )
-                        fonts["default"] = pygame.font.SysFont(
-                            None, default_font_size
-                        )
-                        return fonts
-
-                    # Mediumフォントの読み込み
-                    medium_font_id = QFontDatabase.addApplicationFont(medium_font_path)
-
-                    if medium_font_id != -1:
-                        medium_font_family = QFontDatabase.applicationFontFamilies(medium_font_id)[0]
-                        
-                        # PyQt5フォント（BacklogManager用）
-                        fonts["text"] = QFont(medium_font_family, text_font_size)
-                        
-                        # Pygameフォント（ChoiceRenderer用）
-                        fonts["text_pygame"] = pygame.font.Font(medium_font_path, text_font_size)
-                        
-                        if self.debug:
-                            print("ChoiceRenderer: カスタムフォント読み込み成功")
-                    else:
-                        raise Exception("PyQt5フォントID取得失敗")
-                        
-                except Exception as e:
-                    if self.debug:
-                        print(f"ChoiceRenderer: カスタムフォント読み込み失敗: {e}")
-                    # フォールバック
-                    fonts.update(self._get_fallback_fonts(text_font_size, default_font_size))
-            else:
-                if self.debug:
-                    print(f"ChoiceRenderer: フォントファイルが見つかりません: {medium_font_path}")
-                # フォールバック
-                fonts.update(self._get_fallback_fonts(text_font_size, default_font_size))
-            
-            # デフォルトフォント
-            fonts["default"] = pygame.font.SysFont(None, default_font_size)
-            
-            return fonts
-            
-        except Exception as e:
-            if self.debug:
-                print(f"ChoiceRenderer: フォント初期化エラー: {e}")
-            # エラー時のフォールバック（仮想解像度基準）
-            from core.config import SCALE
-            virtual_fallback_font_size = 47  # 1080 * 0.044 = 47.52 → 47px
-            virtual_default_font_size = 29   # 1080 * 0.027 = 29.16 → 29px
-            
-            return self._get_fallback_fonts(
-                int(virtual_fallback_font_size * SCALE),
-                int(virtual_default_font_size * SCALE)
-            )
-        
     def _get_fallback_fonts(self, text_size, default_size):
         """フォールバックフォントを取得"""
         return {
-            "default": pygame.font.SysFont(None, default_size),
+            "default": pygame.font.SysFont("msgothic", default_size),
             "text": QFont("MS Gothic", text_size),  # PyQt5用
             "text_pygame": pygame.font.SysFont("msgothic", text_size),  # Pygame用
         }

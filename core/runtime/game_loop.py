@@ -4,7 +4,7 @@ import traceback
 
 import pygame
 
-from core.config import DEBUG, DIALOGUE_FPS, DEBUG_TOGGLE_KEY, get_configured_key
+from core.config import DEBUG, GAME_FPS, DEBUG_TOGGLE_KEY, get_configured_key
 from core.ui.debug_hud import get_debug_hud
 
 
@@ -48,9 +48,7 @@ class GameLoop:
             get_debug_hud().render(virtual_screen, app)
         if app._present_virtual_screen() is not False:
             pygame.display.flip()
-        has_modal = app.option_subsystem or getattr(app, "slot_screen", None)
-        dialogue = isinstance(app.current_subsystem, self._dialogue_type)
-        app.clock.tick(DIALOGUE_FPS if dialogue else (60 if has_modal else 30))
+        app.clock.tick(GAME_FPS)
 
     def _handle_debug_shortcut(self, events) -> None:
         """F8 is global, except while an IME composition owns that key."""
@@ -126,7 +124,7 @@ class GameLoop:
             get_debug_hud().render(virtual_screen, app)
         if app._present_virtual_screen() is not False:
             pygame.display.flip()
-        app.clock.tick(60)
+        app.clock.tick(GAME_FPS)
         return True
 
     def _run_subsystem_frame(self, events) -> None:

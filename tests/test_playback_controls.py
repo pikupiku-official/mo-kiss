@@ -54,6 +54,32 @@ def test_repeated_keydown_cannot_undo_a_toggle(monkeypatch):
     assert gs["text_renderer"].auto_mode is True
 
 
+def test_skip_stops_during_fade_without_advancing(monkeypatch):
+    gs = state()
+    controller2.handle_events(gs, None, events=[pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)])
+    assert not gs["text_renderer"].skip_mode
+    assert gs["character_transitions"]["momoko"]["pending_render"]
+    gs["text_renderer"].skip_mode = True
+    monkeypatch.setattr(controller2, "get_ui_button_positions", lambda screen: {})
+    controller2.handle_mouse_click(gs, (1, 1), None)
+    assert not gs["text_renderer"].skip_mode
+
+
+def test_skip_never_extends_short_effects_or_jumps_in_a_long_fade(monkeypatch):
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: 500)
+    short = {"end_time": 550}
+    gs = {"ir_active_anims": [short]}
+    controller2._ir_fast_forward_animations(gs, 300)
+    assert short["end_time"] == 550 and not gs.get("ir_fast_forward_until")
+    gs["ir_active_anims"].append({"end_time": 1000})
+    gs["fade_state"] = {"active": True, "start_time": 0, "duration": 1000}
+    controller2._ir_fast_forward_animations(gs, 300)
+    assert [a["end_time"] for a in gs["ir_active_anims"]] == [550, 800]
+    fade = gs["fade_state"]
+    assert (500 - fade["start_time"]) / fade["duration"] == 0.5
+    assert fade["start_time"] + fade["duration"] == 800
+
+
 def test_active_button_is_visible_and_scaled_surfaces_are_reused(monkeypatch):
     gs = state()
     screen = pygame.Surface((200, 50))

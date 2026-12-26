@@ -9,10 +9,12 @@ import pygame
 from core.path_utils import get_project_root
 from core.runtime.subsystem_base import SubsystemBase
 from core.services.save_manager import get_save_manager
-from dialogue.choice_renderer import ChoiceRenderer
-from dialogue.font_effects import get_grid_char_width
+from core.services.background_cache import graded_path
+from core.config import CHOICE_HIGHLIGHT_COLOR
+from core.ui.classic import PAPER, system_pixel_font
+from core.ui.pixel_text import BODY_SIZE, LINE_HEIGHT
 from dialogue.name_manager import get_name_manager
-from menu.dialogue_choice_list import DialogueChoiceList, draw_dialogue_text_centered
+from menu.dialogue_choice_list import DialogueChoiceList, MenuCanvas
 from menu.ui_components import TextInput
 
 
@@ -34,7 +36,7 @@ class MainMenu(SubsystemBase):
             screen = init_game()
         super().__init__(screen)
         pygame.font.init()
-        self.renderer = ChoiceRenderer(screen)
+        self.canvas = MenuCanvas(screen)
         self._door_frames = self._load_door_frames()
         self.state = self.MENU
         self._animation_started_at = None
@@ -43,59 +45,27 @@ class MainMenu(SubsystemBase):
         self._menu_actions = MENU_ACTIONS
 
         self.menu_choices = DialogueChoiceList(
-            screen,
-            MENU_LABELS[:len(self._menu_actions)],
-            center_y=screen.get_height() // 2,
-            row_spacing=92,
-            renderer=self.renderer,
+            self.canvas, MENU_LABELS[:len(self._menu_actions)], row_spacing=40,
         )
         self.name_choices = DialogueChoiceList(
-            screen,
-            ("決定", "戻る"),
-            center_y=int(screen.get_height() * 0.76),
-            row_spacing=78,
-            renderer=self.renderer,
+            self.canvas, ("決定", "戻る"), center=(320, 365),
         )
         self.quit_choices = DialogueChoiceList(
-            screen,
-            ("はい", "いいえ"),
-            center_y=int(screen.get_height() * 0.58),
-            row_spacing=88,
-            renderer=self.renderer,
+            self.canvas, ("はい", "いいえ"), center=(320, 285),
         )
 
-        input_font = self.renderer.pygame_fonts["text"]
-        input_grid_width = get_grid_char_width(
-            input_font, self.renderer.normal_color, self.renderer.char_spacing
-        )
-        # Invisible hit targets; the fields themselves are rendered as plain
-        # Dialogue lines below (no card/box widgets).
-        input_width = int(screen.get_width() * 0.62)
-        input_height = self.renderer.text_line_height
-        input_x = self.renderer.text_start_x + int(screen.get_width() * 0.16)
+        def ime_rect(rect):
+            stage = self.canvas.stage_rect(rect)
+            return text_input_rect_transform(stage) if text_input_rect_transform else stage
+
+        input_font = system_pixel_font(BODY_SIZE)
         self.text_inputs = {
-            "surname": TextInput(
-                input_x,
-                int(screen.get_height() * 0.54),
-                input_width,
-                input_height,
-                input_font,
-                max_length=8,
-                placeholder="苗字",
-                input_rect_transform=text_input_rect_transform,
-                grid_width=input_grid_width,
-            ),
-            "name": TextInput(
-                input_x,
-                int(screen.get_height() * 0.64),
-                input_width,
-                input_height,
-                input_font,
-                max_length=8,
-                placeholder="名前",
-                input_rect_transform=text_input_rect_transform,
-                grid_width=input_grid_width,
-            ),
+            key: TextInput(
+                262, y, 200, LINE_HEIGHT, input_font, max_length=8, placeholder=label,
+                input_rect_transform=ime_rect, grid_width=BODY_SIZE,
+                typeface=self.canvas.typeface,
+            )
+            for key, label, y in (("surname", "苗字", 225), ("name", "名前", 265))
         }
 
     def _load_door_frames(self):
@@ -104,7 +74,11 @@ class MainMenu(SubsystemBase):
         for index in range(4):
             path = os.path.join(root, "images", "UI", "menu", f"door{index}.png")
             try:
-                image = pygame.image.load(path).convert()
+                source = graded_path(root, path)
+                image = pygame.image.load(source).convert()
+                if source != path:
+                    from core.ui.classic import ClassicCanvas
+                    image = ClassicCanvas.scale_for_stage(image, self.screen.get_size())
             except Exception as error:
                 print(f"[MAIN_MENU] 扉画像の読み込みに失敗: {path}: {error}")
                 image = pygame.Surface(self.screen.get_size())
@@ -165,9 +139,8 @@ class MainMenu(SubsystemBase):
     def _open_name_input(self):
         self.state = self.NAME_INPUT
         self._name_error = ""
-        manager = get_name_manager()
-        self.text_inputs["surname"].set_text(manager.get_surname())
-        self.text_inputs["name"].set_text(manager.get_name())
+        self.text_inputs["surname"].set_text("久保田")
+        self.text_inputs["name"].set_text("航輝")
         self.name_choices.selected_index = 0
         self._focus_input("surname")
 
@@ -285,6 +258,8 @@ class MainMenu(SubsystemBase):
             (key for key, field in self.text_inputs.items() if field.is_focused), None
         )
         if event.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+            stage_pos = event.pos
+            event = pygame.event.Event(event.type, dict(event.dict, pos=self.canvas.point(stage_pos)))
             fields_to_handle = list(self.text_inputs.items())
         elif focused_before is not None:
             fields_to_handle = [(focused_before, self.text_inputs[focused_before])]
@@ -309,9 +284,9 @@ class MainMenu(SubsystemBase):
                 self._name_error = self._name_length_error()
 
         if event.type == pygame.MOUSEMOTION:
-            self.name_choices.update_hover(event.pos)
+            self.name_choices.update_hover(stage_pos)
         elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
-            return self._activate_name_choice(self.name_choices.choice_at(event.pos))
+            return self._activate_name_choice(self.name_choices.choice_at(stage_pos))
         elif event.type == pygame.KEYDOWN and focused_before is None:
             if event.key == pygame.K_UP:
                 self.name_choices.move(-1)
@@ -346,7 +321,9 @@ class MainMenu(SubsystemBase):
     def render(self):
         if self.state == self.MENU:
             self.screen.blit(self._door_frames[0], (0, 0))
+            self.canvas.surface.fill((0, 0, 0, 0))
             self.menu_choices.render()
+            self.canvas.present()
         elif self.state == self.ANIMATING:
             elapsed = pygame.time.get_ticks() - self._animation_started_at
             frame_index = min(3, elapsed // DOOR_FRAME_DURATION_MS + 1)
@@ -356,69 +333,27 @@ class MainMenu(SubsystemBase):
         else:
             self._render_quit_confirm()
 
-    def _render_name_input_legacy(self):
-        self.screen.fill((0, 0, 0))
-        draw_dialogue_text_centered(
-            self.screen, self.renderer, "主人公の名前を入力してください", int(self.screen.get_height() * 0.19)
-        )
-        draw_dialogue_text_centered(
-            self.screen, self.renderer, "苗字", int(self.screen.get_height() * 0.32)
-        )
-        draw_dialogue_text_centered(
-            self.screen, self.renderer, "名前", int(self.screen.get_height() * 0.46)
-        )
-        for text_input in self.text_inputs.values():
-            text_input.draw(self.screen)
-        self.name_choices.render()
-        if self._name_error:
-            draw_dialogue_text_centered(
-                self.screen,
-                self.renderer,
-                self._name_error,
-                int(self.screen.get_height() * 0.91),
-                color=self.renderer.highlight_color,
-            )
-
     def _render_quit_confirm(self):
-        self.screen.fill((0, 0, 0))
-        draw_dialogue_text_centered(
-            self.screen, self.renderer, "終了しますか？", int(self.screen.get_height() * 0.36)
-        )
+        self.canvas.surface.fill("black")
+        self.canvas.centered("終了しますか？", 195)
         self.quit_choices.render()
-
+        self.canvas.present()
 
     def _render_name_input(self):
-        """Render name entry in the same restrained, text-first style as Dialogue."""
-        self.screen.fill((0, 0, 0))
-        draw_dialogue_text_centered(
-            self.screen, self.renderer, "主人公の名前を入力してください",
-            int(self.screen.get_height() * 0.40),
-        )
-        labels = {"surname": "苗字", "name": "名前"}
-        for key, field in self.text_inputs.items():
-            active = field.is_focused
-            color = self.renderer.highlight_color if active else self.renderer.normal_color
-            label = self.renderer._render_text_with_effects(
-                self.renderer.pygame_fonts["text"], labels[key], color
-            )
-            label_x = self.renderer.text_start_x
-            label_y = field.rect.y + (field.rect.height - label.get_height()) // 2
-            if active:
-                marker = self.renderer._render_text_with_effects(
-                    self.renderer.pygame_fonts["text"], ">", color
-                )
-                self.screen.blit(marker, (label_x - marker.get_width() - 12, label_y))
-            self.screen.blit(label, (label_x, label_y))
-            field.draw(
-                self.screen, frame=False, text_color=color,
-                selection_color=self.renderer.highlight_color,
-            )
+        self.canvas.surface.fill("black")
+        self.canvas.centered("主人公の名前を入力してください", 165)
+        for field in self.text_inputs.values():
+            color = CHOICE_HIGHLIGHT_COLOR if field.is_focused else PAPER
+            if field.is_focused:
+                self.canvas.centered(">", field.rect.centery, x=174, color=color)
+            self.canvas.centered(field.placeholder, field.rect.centery, x=214, color=color)
+            field.draw(self.canvas.surface, frame=False, text_color=color,
+                       selected_color=(0, 0, 0), selection_color=CHOICE_HIGHLIGHT_COLOR)
+        self.name_choices.render(focused=not any(f.is_focused for f in self.text_inputs.values()))
         if self._name_error:
-            draw_dialogue_text_centered(
-                self.screen, self.renderer, self._name_error,
-                int(self.screen.get_height() * 0.78),
-                color=self.renderer.highlight_color,
-            )
+            self.canvas.centered(self._name_error, 435, color=CHOICE_HIGHLIGHT_COLOR)
+        self.canvas.present()
+
 
 def main():
     menu = MainMenu()

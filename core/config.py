@@ -117,7 +117,9 @@ DIALOGUE_STYLE = os.environ.get("MOKISS_DIALOGUE_STYLE", "win95").strip().lower(
 IR_DUMP_JSON = True  # Write IR JSON to disk when True.
 IR_DUMP_DIR = "debug/ir"
 CHARA_TRANSITION_DEFAULT_MS = 150
-DIALOGUE_FPS = 60
+GAME_FPS = 30
+DIALOGUE_FPS = GAME_FPS
+COMPOSITE_LEVEL = 3  # 0 off, 1 weak, 2 medium, 3 strong
 CHARA_TORSO_CROSSFADE_DEFAULT_MS = 300
 
 # タイトル画面設定
@@ -170,7 +172,6 @@ TEXT_PARAGRAPH_TRANSITION_DELAY = 1000  # 段落切り替え遅延時間（ミ�
 FONT_NAME_SIZE = 40    # 名前フォントサイズ（ピクセル）
 FONT_TEXT_SIZE = 40    # テキストフォントサイズ（ピクセル）
 FONT_DEFAULT_SIZE = 26  # デフォルトフォントサイズ（ピクセル）
-ENGLISH_FONT_FILENAME = "MPLUSRounded1c-Medium.ttf"
 ENGLISH_FONT_SIZE = FONT_TEXT_SIZE  # Fixed size; long dialogue wraps instead of shrinking.
 
 # テキスト間隔調整設定

@@ -1,5 +1,10 @@
 import pygame
 import random
+import numpy as np
+try:
+    import cv2
+except (ImportError, OSError):
+    cv2 = None
 import weakref
 from collections import OrderedDict
 from core.config import *
@@ -14,6 +19,9 @@ from .render_monitor import (
 )
 
 # 画像スケーリングキャッシュ
+# Same integer rounding as SDL BLEND_RGBA_MULT, including fully opaque pixels.
+_weights = np.arange(256, dtype=np.uint16)
+_FADE_LUT = ((_weights[:, None] * _weights + 255) >> 8).astype(np.uint8)
 _SCALED_IMAGE_CACHE_LIMIT = 100
 _scaled_image_cache = OrderedDict()
 _opaque_bounds_cache = weakref.WeakKeyDictionary()
@@ -322,10 +330,12 @@ def _blit_crossfade(screen, from_image, from_pos, to_image, to_pos, progress):
         crop_rect = source_rect.move(-source_bounds.x, -source_bounds.y)
         weighted = premultiplied.subsurface(crop_rect).copy()
         channel_weight = round(255 * weight)
-        weighted.fill(
-            (channel_weight, channel_weight, channel_weight, channel_weight),
-            special_flags=pygame.BLEND_RGBA_MULT,
-        )
+        if cv2 is not None:
+            raw = np.frombuffer(weighted.get_view("0"), np.uint8).reshape(-1, 4)
+            cv2.LUT(raw, _FADE_LUT[channel_weight], dst=raw)
+            del raw
+        else:
+            weighted.fill((channel_weight,) * 4, special_flags=pygame.BLEND_RGBA_MULT)
         blended.blit(
             weighted,
             (visible_rect.x - blend_rect.x, visible_rect.y - blend_rect.y),

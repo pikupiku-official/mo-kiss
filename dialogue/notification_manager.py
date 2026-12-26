@@ -2,7 +2,7 @@
 import time
 import os
 from core.config import *
-from core.path_utils import get_font_path
+from core.path_utils import game_font_path
 
 class NotificationManager:
     """右上エリアの通知システム"""
@@ -34,7 +34,7 @@ class NotificationManager:
         # フォント設定（path_utils使用）
         self.font_size = int(SCREEN_HEIGHT * 0.025)
         try:
-            font_path = get_font_path("MPLUS1p-Regular.ttf")
+            font_path = game_font_path()
             self.font = pygame.font.Font(font_path, self.font_size)
         except Exception as e:
             if self.debug:
@@ -160,7 +160,7 @@ class NotificationManager:
                 except Exception as e:
                     print(f"[NOTIFICATION_RENDER] テキスト描画エラー: {e}")
                     # フォールバック: シンプルな英語フォントで描画
-                    fallback_font = pygame.font.Font(None, 24)
+                    fallback_font = pygame.font.Font(game_font_path(), 24)
                     text_surface = fallback_font.render(line, True, self.text_color)
                     text_x = x + 10
                     text_y = y + 10 + (j * 24)

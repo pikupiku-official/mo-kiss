@@ -163,8 +163,26 @@ def test_fixed_pose_sampling_is_independent_of_cached_larger_sizes():
     pixels, position = image_pixels(prepared, (0, 0))
     actual = pygame.Surface((60, 60), pygame.SRCALPHA)
     actual.blit(pixels, position)
-    expected = pygame.transform.smoothscale(image, (60, 60))
+    # Fixed poses must match a clean cache even if a bigger pose exists.
+    fresh = CharacterImages(source).get('eye', 'eye', 0.6)
+    expected = pygame.Surface((60, 60), pygame.SRCALPHA)
+    expected.blit(*image_pixels(fresh, (0, 0)))
     assert pygame.image.tobytes(actual, 'RGBA') == pygame.image.tobytes(expected, 'RGBA')
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_character_antialias_preserves_color_at_transparent_edge(monkeypatch, fallback):
+    from dialogue import character_images
+    if fallback:
+        monkeypatch.setattr(character_images, "cv2", None)
+    image = pygame.Surface((18, 18), pygame.SRCALPHA)
+    image.fill((0, 255, 0, 0))
+    image.fill((255, 0, 0, 255), (9, 0, 9, 18))
+    prepared = CharacterImages._resize(image, image.get_size())
+    edge = prepared.pixels.get_at((8 - prepared.bounds.left, 9))
+    assert 0 < edge.a < 255
+    assert edge.r == 255 and edge.g == 0
+    assert image.get_at((8, 9)).a == 0
 
 
 def test_intermediate_zoom_frames_do_not_decode_or_fill_the_pose_cache():

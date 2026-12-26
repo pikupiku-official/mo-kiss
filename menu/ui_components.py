@@ -207,12 +207,14 @@ class TextInput:
         placeholder="",
         input_rect_transform=None,
         grid_width=None,
+        typeface=None,
     ):
         self.rect = pygame.Rect(x, y, width, height)
         self.font = font
         self.max_length = max_length
         self.placeholder = placeholder
         self.input_rect_transform = input_rect_transform or (lambda rect: rect)
+        self.typeface = typeface
         self.grid_width = grid_width or max(8, self.font.get_height())
         # Name entry intentionally accepts overlong text and reports the
         # existing validation error at confirmation time.
@@ -327,6 +329,11 @@ class TextInput:
             self.editor.clear_composition()
             pygame.key.stop_text_input()
 
+    def _glyph(self, char, color):
+        if self.typeface:
+            return self.typeface.input_cell(char, color, self.grid_width)
+        return render_text_with_effects(self.font, char, color)
+
     def _draw_editor_text(self, screen, text_x, text_y, text_color=None,
                           selected_color=(255, 255, 255), selection_color=None):
         text_color = COLORS["text_dark"] if text_color is None else text_color
@@ -364,10 +371,7 @@ class TextInput:
         for char, kind in visual:
             selected = kind in ("selected", "composition_active")
             color = selected_color if selected else text_color
-            # Use the exact outline/stretch pipeline used by Dialogue text;
-            # plain Font.render here was the source of the visibly softer
-            # name-input glyphs.
-            glyph = render_text_with_effects(self.font, char, color)
+            glyph = self._glyph(char, color)
             if selected:
                 pygame.draw.rect(
                     screen,
@@ -378,13 +382,12 @@ class TextInput:
             if kind.startswith("composition"):
                 pygame.draw.line(
                     screen,
-                    COLORS["text_dark"],
+                    text_color,
                     (x, text_y + self.font.get_height() - 2),
                     (x + glyph.get_width(), text_y + self.font.get_height() - 2),
                     2,
                 )
-            # Advance by the underlying font width, as TextRenderer's grid
-            # does; outline padding must not change character spacing.
+            # Shadows do not change the caret grid.
             x += self.grid_width
 
     def draw(self, screen, *, frame=True, text_color=None,
@@ -427,14 +430,11 @@ class TextInput:
                 ) * self.grid_width
                 # Japanese dialogue uses a full-width grid cell.  A half-width
                 # underscore made the caret hard to see beside CJK glyphs.
-                block_width = max(8, self.font.size("あ")[0])
                 block_width = self.grid_width
                 caret = pygame.Rect(cursor_x, text_y, block_width, self.font.get_height())
                 pygame.draw.rect(screen, text_color or COLORS["text_dark"], caret)
                 if self.editor.cursor < len(self.text) and not self.composition_text:
-                    glyph = render_text_with_effects(
-                        self.font, self.text[self.editor.cursor], bg_color
-                    )
+                    glyph = self._glyph(self.text[self.editor.cursor], bg_color)
                     screen.blit(glyph, (cursor_x, text_y))
         elif self.placeholder:
             if frame:
@@ -443,7 +443,7 @@ class TextInput:
             if self.is_focused and self.cursor_visible:
                 pygame.draw.rect(
                     screen,
-                    COLORS["text_dark"],
+                    text_color or COLORS["text_dark"],
                     pygame.Rect(
                         text_x,
                         text_y,

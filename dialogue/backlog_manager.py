@@ -13,7 +13,7 @@ from core.config import (
 from .inline_markup import wrap_markup_text
 from .ir_model import MONOLOGUE_SPEAKERS
 from .name_manager import get_name_manager
-from .win95_dialogue import LINE_HEIGHT, paint_ink
+from .win95_dialogue import BODY_Y, LINE_HEIGHT, NAME_HEIGHT, paint_ink
 
 
 class BacklogManager:
@@ -37,7 +37,6 @@ class BacklogManager:
     SCROLLBAR_RIGHT_MARGIN = 24
     MIN_THUMB_SIZE = 28
     HUD_GAP = 8
-    NAME_HEIGHT = 28
 
     def __init__(self, screen, fonts=None, debug=False):
         self.screen = screen
@@ -181,7 +180,7 @@ class BacklogManager:
 
         if self._classic:
             anchor = self._classic.last_row_y(renderer.displayed_chars)
-            return max(anchor, self._top_clip_y() / self._scale_y + self.NAME_HEIGHT) * self._scale_y
+            return max(anchor, self._top_clip_y() / self._scale_y + NAME_HEIGHT) * self._scale_y
         get_y = getattr(renderer, "get_current_dialogue_last_line_y", None)
         if get_y is None:
             return base_y
@@ -244,7 +243,7 @@ class BacklogManager:
 
     def _text_start_y(self):
         if self._classic:
-            return 373 * self._scale_y
+            return BODY_Y * self._scale_y
         if self.text_renderer is not None:
             return int(round(self.text_renderer.text_start_y))
         return 798
@@ -317,16 +316,19 @@ class BacklogManager:
             return []
 
         line_height = self._line_height()
-        name_height = self.NAME_HEIGHT * self._scale_y if self._classic else 0
+        name_height = NAME_HEIGHT * self._scale_y if self._classic else 0
         layout = []
         next_y = self._newest_row_y()
         for row in reversed(rows):
             item = {**row, "y": next_y}
+            annotated = self._classic and any(
+                g.source.ruby or g.source.boten for g in row["layout_line"].glyphs
+            )
             if name_height and row["show_speaker"]:
-                next_y -= name_height
+                next_y -= 33 * self._scale_y if annotated else name_height
                 item["name_y"] = next_y
             layout.append(item)
-            next_y -= line_height
+            next_y -= 33 * self._scale_y if annotated else line_height
         layout.reverse()
         return layout
 
@@ -635,7 +637,7 @@ class BacklogManager:
             name_color, body_color = self.get_character_colors(speaker, entry.get("force_female", False))
             if "name_y" in item:
                 self._classic.draw_name(ink, speaker, name_y, name_color)
-            self._classic.draw_line(ink, item["layout_line"], y, body_color)
+            self._classic.draw_line(ink, item["layout_line"], y, body_color, history=True)
         paint_ink(canvas.surface, ink)
         canvas.present()
 

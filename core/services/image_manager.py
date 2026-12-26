@@ -8,6 +8,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from core.config import get_textbox_position, get_ui_button_positions
 from core.path_utils import get_project_root
+from core.services.background_cache import graded_path
 from dialogue.render_monitor import trace_event
 
 # キャラクターディレクトリのパターン: 01MMK, 02SNK 等
@@ -467,7 +468,7 @@ class ImageManager:
                 stem = os.path.splitext(file)[0]
 
                 if dir_name == 'BG':
-                    self.image_paths['bg'][stem] = file_path
+                    self.image_paths['bg'][stem] = graded_path(project_root, file_path)
                     if self.debug:
                         print(f"背景登録: {stem}")
 

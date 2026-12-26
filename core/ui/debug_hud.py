@@ -35,7 +35,8 @@ class DebugHud:
         lines = self.lines_for(application)
         if not lines:
             return
-        font = pygame.font.Font(None, 25)
+        from core.ui.classic import system_pixel_font
+        font = system_pixel_font(25)
         color = DEBUG_COLOR
         y = 10
         for line in lines:

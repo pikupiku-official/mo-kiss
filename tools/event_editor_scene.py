@@ -8,11 +8,13 @@ characters remain selectable objects instead of being flattened into one PNG.
 from __future__ import annotations
 
 import copy
+import logging
 import os
 import re
 from collections import OrderedDict
+from functools import lru_cache
 
-from PyQt5.QtCore import QTimer, QPointF, QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QTimer, QPointF, QRectF, Qt, QSignalBlocker, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
 from PyQt5.QtWidgets import (
     QGraphicsItem,
@@ -41,6 +43,8 @@ from core.config import (
     VIRTUAL_WIDTH,
 )
 from tools.event_editor_part_templates import CharaPartTemplateStore
+from core.ui.classic import CLASSIC_SIZE
+from dialogue.win95_dialogue import NAME_X, SOLO_X, TEXT_X
 from dialogue.background_manager import get_background_display_size
 
 
@@ -62,6 +66,12 @@ _DIALOGUE_RENDERER = None
 _DIALOGUE_RENDERER_SURFACE = None
 
 
+@lru_cache(maxsize=2048)
+def _clock_characters(body):
+    from dialogue.text_layout import base_characters
+    return len(base_characters(body))
+
+
 def _render_dialogue_pixmap(dialogue):
     """Render dialogue with the same renderer used by the running game."""
 
@@ -69,7 +79,8 @@ def _render_dialogue_pixmap(dialogue):
 
     try:
         import pygame
-        from dialogue.text_renderer import TextRenderer
+        from dialogue.text_renderer import TextRenderer, configure_story_text
+        from core import config
 
         if not pygame.get_init():
             pygame.init()
@@ -79,7 +90,7 @@ def _render_dialogue_pixmap(dialogue):
         if pygame.display.get_surface() is None:
             pygame.display.set_mode((1, 1), pygame.HIDDEN)
 
-        surface_size = (VIRTUAL_WIDTH, VIRTUAL_HEIGHT)
+        surface_size = CLASSIC_SIZE if config.DIALOGUE_STYLE == "win95" else (VIRTUAL_WIDTH, VIRTUAL_HEIGHT)
         if (
             _DIALOGUE_RENDERER is None
             or _DIALOGUE_RENDERER_SURFACE is None
@@ -91,17 +102,39 @@ def _render_dialogue_pixmap(dialogue):
             _DIALOGUE_RENDERER = TextRenderer(
                 _DIALOGUE_RENDERER_SURFACE, debug=False
             )
+            configure_story_text(_DIALOGUE_RENDERER)
         else:
             _DIALOGUE_RENDERER.screen = _DIALOGUE_RENDERER_SURFACE
 
         _DIALOGUE_RENDERER_SURFACE.fill((0, 0, 0, 0))
-        _DIALOGUE_RENDERER.set_dialogue(
+        renderer = _DIALOGUE_RENDERER
+        renderer.set_event_datetime(dialogue.get("event_datetime"))
+        if renderer.win95:
+            # Every repaint is independent, including edits and backwards navigation.
+            renderer.win95.break_before_next = True
+            for speaker, body, female in dialogue.get("previous", ()):
+                renderer.set_dialogue(body, speaker, monologue=True, force_female=female)
+                renderer.skip_text()
+                while renderer.advance_text_page():
+                    renderer.skip_text()
+        renderer.set_dialogue(
             str(dialogue.get("body") or ""),
             str(dialogue.get("speaker") or ""),
             force_female=bool(dialogue.get("force_female", False)),
+            monologue=dialogue.get("monologue"),
         )
-        _DIALOGUE_RENDERER.skip_text()
-        _DIALOGUE_RENDERER.render_paragraph()
+        renderer.skip_text()
+        if renderer.win95:
+            # A static preview may reuse a renderer, but never its elapsed time.
+            hud = renderer.win95.hud
+            hud.previous_chars = sum(
+                _clock_characters(renderer.name_manager.substitute_variables(body))
+                for body in dialogue.get("clock_history", ())
+            )
+            hud.reset_preview()
+            renderer.render()
+        else:
+            renderer.render_paragraph()
 
         try:
             rgba_data = pygame.image.tobytes(_DIALOGUE_RENDERER_SURFACE, "RGBA")
@@ -109,15 +142,17 @@ def _render_dialogue_pixmap(dialogue):
             rgba_data = pygame.image.tostring(_DIALOGUE_RENDERER_SURFACE, "RGBA")
         image = QImage(
             rgba_data,
-            VIRTUAL_WIDTH,
-            VIRTUAL_HEIGHT,
+            *surface_size,
             QImage.Format_RGBA8888,
         ).copy()
-        return QPixmap.fromImage(image)
+        page = renderer.win95
+        placement = (page.solo, page.body_top, page.name_y) if page else None
+        return QPixmap.fromImage(image), placement
     except Exception:
+        logging.getLogger(__name__).exception("会話プレビューを描画できません")
         # Qt's editable fallback remains available if Pygame cannot create a
         # display surface in a restricted environment.
-        return QPixmap()
+        return QPixmap(), None
 
 
 class FixedDialogueTextItem(QGraphicsTextItem):
@@ -139,6 +174,15 @@ class FixedDialogueTextItem(QGraphicsTextItem):
         self.setPos(position)
         self._fixed_position = QPointF(position)
         self._fixed_scale = 1.0
+
+    def set_game_position(self, x, y, size, scale):
+        font = QFont("MS Gothic")
+        font.setPixelSize(round(size * scale))
+        font.setLetterSpacing(QFont.AbsoluteSpacing, 2 * scale)
+        self.setFont(font)
+        self.document().setDocumentMargin(0)
+        self._fixed_position = QPointF(x * scale, y * scale)
+        self.setPos(self._fixed_position)
 
     def _emit_contents_changed(self):
         self.contents_changed.emit(self.role, self.toPlainText())
@@ -176,8 +220,8 @@ class DialogueGraphicsItem(QGraphicsItem):
         self.setData(3, dict(self.dialogue))
 
         self._name = str(self.dialogue.get("speaker") or "")
-        self._font_name = QFont("M PLUS 1p", FONT_NAME_SIZE)
-        self._font_text = QFont("M PLUS 1p", FONT_TEXT_SIZE)
+        self._font_name = QFont("MS Gothic", FONT_NAME_SIZE)
+        self._font_text = QFont("MS Gothic", FONT_TEXT_SIZE)
         self._bounds = QRectF(
             max(0, NAME_START_X - 16),
             max(0, TEXT_START_Y - TEXT_LINE_SPACING - 56),
@@ -224,10 +268,27 @@ class DialogueGraphicsItem(QGraphicsItem):
         self._dialogue_pixmap_item.setZValue(-1)
         self._dialogue_pixmap_item.setAcceptedMouseButtons(Qt.NoButton)
         self._editor_color = color
-        self._set_dialogue_pixmap(_render_dialogue_pixmap(self.dialogue))
+        self._set_dialogue_pixmap(*_render_dialogue_pixmap(self.dialogue))
 
-    def _set_dialogue_pixmap(self, pixmap):
+    def _set_dialogue_pixmap(self, pixmap, placement):
         self._dialogue_pixmap_item.setPixmap(pixmap)
+        if placement:
+            solo, top, name_y = placement
+            scale = VIRTUAL_WIDTH / CLASSIC_SIZE[0]
+            self._dialogue_pixmap_item.setScale(scale)
+            self.speaker_item.setVisible(not solo and bool(self.dialogue.get("speaker")))
+            # Geometry and font changes must not be interpreted as edits to the KS.
+            with QSignalBlocker(self.speaker_item), QSignalBlocker(self.body_item):
+                self.speaker_item.set_game_position(NAME_X, name_y, 18, scale)
+                self.body_item.set_game_position(SOLO_X if solo else TEXT_X, top, 18 if solo else 20, scale)
+                self.body_item.setTextWidth(560 * scale)
+            self.prepareGeometryChange()
+            self._bounds = self.body_item.mapRectToParent(self.body_item.boundingRect())
+            if self.speaker_item.isVisible():
+                self._bounds = self._bounds.united(self.speaker_item.mapRectToParent(self.speaker_item.boundingRect()))
+        else:
+            self._dialogue_pixmap_item.setScale(1)
+            self.speaker_item.show()
         if pixmap.isNull():
             self.speaker_item.setDefaultTextColor(self._editor_color)
             self.body_item.setDefaultTextColor(self._editor_color)
@@ -242,7 +303,7 @@ class DialogueGraphicsItem(QGraphicsItem):
         self.setData(3, dict(self.dialogue))
         self.speaker_item.setData(3, dict(self.dialogue))
         self.body_item.setData(3, dict(self.dialogue))
-        self._set_dialogue_pixmap(_render_dialogue_pixmap(self.dialogue))
+        self._set_dialogue_pixmap(*_render_dialogue_pixmap(self.dialogue))
 
     def boundingRect(self):
         return self._bounds
@@ -297,7 +358,7 @@ class FitPixmapLabel(QLabel):
             self._source_pixmap.scaled(
                 target_size,
                 Qt.KeepAspectRatio,
-                Qt.SmoothTransformation,
+                Qt.FastTransformation,
             )
         )
 
@@ -523,9 +584,10 @@ class StepSceneStateBuilder:
             return None
         speaker = str(dialogue.get("speaker") or "").strip()
         body = str(dialogue.get("body") or "").strip()
-        if not speaker and not body:
+        if not speaker and not body and not dialogue.get("event_datetime"):
             return None
         return {
+            **dialogue,
             "speaker": speaker,
             "body": body,
             "force_female": bool(dialogue.get("force_female", False)),
@@ -856,7 +918,9 @@ class StepSceneStateBuilder:
         dialogue_signature = (
             str((dialogue or {}).get("speaker") or "").strip(),
             str((dialogue or {}).get("body") or "").strip(),
-            bool((dialogue or {}).get("force_female", False)),
+            bool(dialogue.get("force_female", False)),
+            dialogue.get("monologue"), dialogue.get("previous"), dialogue.get("event_datetime"),
+            dialogue.get("clock_history"),
         ) if dialogue else None
         cache_key = (target, timeline_signature, dialogue_signature)
         cached = self._build_cache.get(cache_key)
@@ -1155,13 +1219,7 @@ class StepSceneCanvas(QGraphicsView):
         body = self._dialogue_items["body"].toPlainText().replace("\n", " ").strip()
         if self._dialogue_visual_item is not None:
             self._dialogue_visual_item.update_dialogue(
-                {
-                    "speaker": speaker,
-                    "body": body,
-                    "force_female": bool(
-                        self._dialogue_visual_item.dialogue.get("force_female", False)
-                    ),
-                }
+                {**self._dialogue_visual_item.dialogue, "speaker": speaker, "body": body}
             )
         self.dialogue_changed.emit(speaker, body)
 

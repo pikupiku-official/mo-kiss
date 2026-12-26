@@ -22,7 +22,9 @@ if _project_root not in sys.path:
 from core.config import *
 from dialogue.ir_builder import build_ir_from_normalized, dump_ir_json, get_ir_dump_path
 from dialogue.dialogue_loader import DialogueLoader
-from dialogue.text_renderer import TextRenderer
+from dialogue.text_renderer import TextRenderer, configure_story_text
+from core.ui.classic import CLASSIC_SIZE
+from tools.event_editor_steps import preview_indices
 from dialogue.choice_renderer import ChoiceRenderer
 from dialogue.character_manager import (
     draw_characters,
@@ -39,8 +41,8 @@ from dialogue.notification_manager import NotificationManager
 from dialogue.backlog_manager import BacklogManager
 from dialogue.name_manager import get_name_manager
 from dialogue.controller2 import handle_events as dialogue_handle_events, draw_input_blocked_notice
-from dialogue.controller2 import update_game, is_ir_idle
-from dialogue.scenario_manager import _ir_dispatch_action
+from dialogue.controller2 import update_game, is_ir_idle, draw_dialogue_ui
+from dialogue.scenario_manager import _ir_dispatch_action, present_step_text
 from dialogue.model import change_bgm
 from dialogue.event_datetime import apply_event_datetime
 from core.services.bgm_manager import BGMManager
@@ -172,17 +174,49 @@ def settle_step_preview_animations(game_state):
     update_game(game_state)
 
 
+def _preview_indices(game_state, steps):
+    loader = game_state.get("dialogue_loader")
+    return preview_indices(
+        steps, getattr(loader, "source_text", None), getattr(loader, "dialogue_lines", ())
+    )
+
+
+def _replay_text(game_state, step, *, target=False):
+    """Rebuild page state without executing story commands or waiting for input."""
+    renderer = game_state.get("text_renderer")
+    if renderer is None:
+        return
+    for action in step.get("actions") or ():
+        kind = action["action"]
+        if kind == "scroll_stop":
+            renderer.set_dialogue("_SCROLL_STOP", None)
+        elif kind in ("fadeout", "choice") and getattr(renderer, "win95", None):
+            renderer.win95.break_before_next = True
+    if step.get("text") or step.get("standalone") or target:
+        present_step_text(game_state, step)
+        if not target and getattr(renderer, "win95", None):
+            # On leaving a long paragraph the game retains only its final page.
+            renderer.skip_text()
+            while renderer.advance_text_page():
+                renderer.skip_text()
+
+
+def scale_preview_frame(screen, size):
+    frame = pygame.transform.scale(screen, CLASSIC_SIZE)
+    return frame if tuple(size) == CLASSIC_SIZE else pygame.transform.scale(frame, size)
+
+
 def start_preview_at_step(game_state, step_number):
     """Settle prior IR state, then execute the requested step normally."""
     steps = ((game_state.get("ir_data") or {}).get("steps") or [])
     step_number = int(step_number or 1)
-    if step_number < 1 or step_number > len(steps):
+    indices = _preview_indices(game_state, steps)
+    if step_number < 1 or step_number > len(indices):
         raise ValueError(
-            f"start step must be between 1 and {len(steps)}: {step_number}"
+            f"start step must be between 1 and {len(indices)}: {step_number}"
         )
 
-    target_index = step_number - 1
-    text_renderer = game_state.get("text_renderer")
+    target_index = indices[step_number - 1]
     for index in range(target_index):
         step = steps[index]
         for action in step.get("actions") or []:
@@ -200,19 +234,7 @@ def start_preview_at_step(game_state, step_number):
                 continue
             _ir_dispatch_action(game_state, action)
 
-        text = step.get("text")
-        if text and text_renderer:
-            active_characters = game_state.get("active_characters", [])
-            if isinstance(active_characters, dict):
-                active_characters = list(active_characters.keys())
-            text_renderer.set_dialogue(
-                text.get("body", ""),
-                text.get("speaker"),
-                should_scroll=bool(text.get("scroll", False)),
-                background=None,
-                active_characters=active_characters,
-                force_female=bool(text.get("force_female", False)),
-            )
+        _replay_text(game_state, step)
 
     if target_index:
         settle_step_preview_animations(game_state)
@@ -260,6 +282,7 @@ def preview_step_image(
         dialogue_loader = DialogueLoader(PREVIEW_DEBUG)
         image_manager = runtime["image_manager"]
         text_renderer = TextRenderer(virtual_screen, PREVIEW_DEBUG)
+        configure_story_text(text_renderer)
         apply_event_datetime(
             text_renderer,
             event_id=event_id,
@@ -350,18 +373,7 @@ def preview_step_image(
         }
 
         steps = (ir_data or {}).get("steps") or []
-        visible_step_indices = []
-        for idx, step in enumerate(steps):
-            if not isinstance(step, dict):
-                continue
-            actions = step.get("actions") or []
-            has_text = bool(step.get("text"))
-            if not has_text and actions and all(
-                action.get("action") == "scroll_stop" for action in actions
-            ):
-                continue
-            visible_step_indices.append(idx)
-
+        visible_step_indices = _preview_indices(game_state, steps)
         target_visible = max(step_index, 1) - 1
         if not visible_step_indices:
             target_index = -1
@@ -400,8 +412,6 @@ def preview_step_image(
                 ):
                     continue
                 if action_type == "scroll_stop":
-                    if text_renderer:
-                        text_renderer.set_dialogue("_SCROLL_STOP", None)
                     continue
                 _ir_dispatch_action(game_state, action)
                 preserve_this_transition = (
@@ -428,33 +438,7 @@ def preview_step_image(
                     settle_character_transitions(game_state)
                     update_character_animations(game_state)
 
-            text = step.get("text")
-            if text and text_renderer:
-                speaker = text.get("speaker")
-                body = text.get("body", "")
-                should_scroll = bool(text.get("scroll", False))
-                active_characters = game_state.get("active_characters", [])
-                if isinstance(active_characters, dict):
-                    active_characters = list(active_characters.keys())
-                text_renderer.set_dialogue(
-                    body,
-                    speaker,
-                    should_scroll=should_scroll,
-                    background=None,
-                    active_characters=active_characters,
-                    force_female=bool(text.get("force_female", False)),
-                )
-            elif idx == target_index and text_renderer:
-                active_characters = game_state.get("active_characters", [])
-                if isinstance(active_characters, dict):
-                    active_characters = list(active_characters.keys())
-                text_renderer.set_dialogue(
-                    "",
-                    "",
-                    should_scroll=False,
-                    background=None,
-                    active_characters=active_characters,
-                )
+            _replay_text(game_state, step, target=idx == target_index)
 
         if text_renderer:
             text_renderer.skip_text()
@@ -521,11 +505,7 @@ def preview_step_image(
         draw_movie(game_state)
         draw_fade_overlay(game_state)
 
-        if 'image_manager' in game_state and 'images' in game_state:
-            image_manager.draw_ui_elements(virtual_screen, images, game_state.get('show_text', True))
-
-        if game_state.get('show_text', True):
-            text_renderer.render()
+        draw_dialogue_ui(game_state, virtual_screen)
 
         # choiceはプレビュー静止画では非表示にする
         notification_manager.update()
@@ -534,10 +514,7 @@ def preview_step_image(
 
         output_surface = virtual_screen
         if output_size:
-            output_surface = pygame.transform.smoothscale(
-                virtual_screen,
-                (int(output_size[0]), int(output_size[1])),
-            )
+            output_surface = scale_preview_frame(virtual_screen, tuple(map(int, output_size)))
         pygame.image.save(output_surface, out_path)
         return True
 
@@ -567,8 +544,7 @@ def preview_ks_file(ks_file_path, start_step=1):
     pygame.mixer.init()
 
     # 画面作成（リサイズ可能）
-    window_width = 960  # デフォルトサイズ
-    window_height = 540
+    window_width, window_height = CLASSIC_SIZE
     window = pygame.display.set_mode((window_width, window_height), pygame.RESIZABLE)
     pygame.display.set_caption(f"KSファイル プレビュー - {os.path.basename(ks_file_path)}")
 
@@ -596,6 +572,7 @@ def preview_ks_file(ks_file_path, start_step=1):
         dialogue_loader = DialogueLoader(PREVIEW_DEBUG)
         image_manager = ImageManager(DEBUG, cache_bytes=64 * 1024 * 1024)
         text_renderer = TextRenderer(virtual_screen, PREVIEW_DEBUG)
+        configure_story_text(text_renderer)
         apply_event_datetime(text_renderer, ks_file_path=ks_file_path)
         choice_renderer = ChoiceRenderer(virtual_screen, PREVIEW_DEBUG)
         notification_manager = NotificationManager(virtual_screen, PREVIEW_DEBUG)
@@ -914,27 +891,7 @@ def preview_ks_file(ks_file_path, start_step=1):
         draw_movie(game_state)
         draw_fade_overlay(game_state)
 
-        # UI要素描画（テキストボックス、auto/skipボタン等）
-        if 'image_manager' in game_state and 'images' in game_state:
-            try:
-                image_manager = game_state['image_manager']
-                images = game_state['images']
-                show_text = game_state.get('show_text', True)
-                image_manager.draw_ui_elements(virtual_screen, images, show_text)
-            except Exception as e:
-                if not error_logged.get('ui_elements', False):
-                    print(f"[PREVIEW] UI要素描画エラー: {e} (以降このエラーは抑制)")
-                    error_logged['ui_elements'] = True
-
-        # テキスト描画（選択肢表示中はトーク文を非表示にし、日付時刻のみ表示）
-        if game_state.get('show_text', True):
-            if choice_renderer.is_showing_choices:
-                text_renderer.render_date()
-            else:
-                text_renderer.render()
-
-        # 選択肢描画
-        choice_renderer.render()
+        draw_dialogue_ui(game_state, virtual_screen)
 
         # 通知描画
         notification_manager.update()
@@ -970,17 +927,11 @@ def preview_ks_file(ks_file_path, start_step=1):
         window.fill((0, 0, 0))
 
         # スケーリングして描画
-        # Keep the interactive preview consistent with the game window's
-        # filtered 640x480 presentation path.
-        scaled_surface = pygame.transform.smoothscale(
-            virtual_screen, (scaled_width, scaled_height)
-        )
+        scaled_surface = scale_preview_frame(virtual_screen, (scaled_width, scaled_height))
         window.blit(scaled_surface, (offset_x, offset_y))
 
         if trace_enabled():
-            final_game_surface = pygame.transform.smoothscale(
-                virtual_screen, (640, 480)
-            )
+            final_game_surface = scale_preview_frame(virtual_screen, CLASSIC_SIZE)
             window_bytes = capture_surface_bytes(window)
             trace_event(
                 "preview_display_present",

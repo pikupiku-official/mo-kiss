@@ -40,6 +40,27 @@ def compile_steps(script):
     return build_ir_from_normalized(normalize_dialogue_data(raw))
 
 
+def test_skip_reveals_each_page_immediately_and_never_catches_up(renderer, monkeypatch):
+    now = 100
+    monkeypatch.setattr(pg.time, "get_ticks", lambda: now)
+    renderer.toggle_skip_mode()
+    renderer.set_dialogue("田" * 91, "桃子")
+    assert renderer.displayed_chars == 84 and renderer.is_text_complete
+    now = 1800
+    renderer.update()
+    assert renderer.is_ready_for_auto_advance()
+    assert renderer.advance_text_page()
+    assert renderer.displayed_chars == 91 and renderer.is_text_complete
+    now += 199
+    renderer.update()
+    assert not renderer.is_ready_for_auto_advance()
+    now += 1
+    renderer.update()
+    assert renderer.is_ready_for_auto_advance()
+    renderer.toggle_skip_mode()
+    assert not renderer.is_ready_for_auto_advance()
+
+
 def test_explicit_mode_and_speaker_defaults(renderer):
     script = (
         "////\n「冒頭」\n//純一//\n「（心の声）」\n////\n「・・・」\n"
@@ -73,6 +94,45 @@ def test_opening_and_train_from_real_ks(renderer):
     assert len(renderer.win95.history) == 6
     assert renderer.win95._top() == 377
     assert all("＿＿＿" not in text for text, _, _ in renderer.win95.history)
+
+
+def test_train_wait_accepts_first_click_and_places_marker_at_text_origin(renderer, monkeypatch):
+    from dialogue import controller2
+    monkeypatch.setattr(pg.time, "get_ticks", lambda: 1)
+    path = Path(__file__).resolve().parents[1] / "events/E001.ks"
+    steps = compile_steps(path.read_text(encoding="utf-8-sig"))["steps"]
+    actions = []
+    monkeypatch.setattr("dialogue.scenario_manager._ir_dispatch_action",
+                        lambda gs, action: actions.append(action["action"]))
+    gs = dict(text_renderer=renderer, use_ir=True, ir_data={"steps": steps},
+              dialogue_data=steps, current_paragraph=-1, show_text=True,
+              choice_renderer=SimpleNamespace(is_choice_showing=lambda: False),
+              backlog_manager=SimpleNamespace(is_showing_backlog=lambda: False))
+    assert advance_dialogue_ir(gs)
+    assert renderer.is_text_complete and renderer.win95.separator
+    renderer.screen.fill("black")
+    renderer.render(gs)
+    frame = pg.transform.scale(renderer.screen, (640, 480))
+    assert frame.get_at((40, 44))[:3] == (255, 255, 255)
+    assert frame.get_at((599, 444))[:3] == (0, 0, 0)
+    controller2.handle_mouse_click(gs, (200, 300), renderer.screen)
+    renderer.update()
+    assert renderer.current_text.startswith("見慣れた中央線")
+    assert renderer.displayed_chars == 1
+    assert actions == ["se_play", "bg_show"]
+    assert gs["ir_step_index"] == 2
+
+
+def test_consecutive_separators_with_actions_still_run(renderer, monkeypatch):
+    data = compile_steps("//ナレ//\n「＿＿＿」\n「＿＿＿」\n「次」")
+    steps = data["steps"]
+    steps[1]["actions"] = [{"action": "se_stop"}]
+    calls = []
+    monkeypatch.setattr("dialogue.scenario_manager._ir_dispatch_action",
+                        lambda gs, action: calls.append(action["action"]))
+    gs = dict(text_renderer=renderer, ir_data=data)
+    assert advance_dialogue_ir(gs) and advance_dialogue_ir(gs)
+    assert gs["ir_step_index"] == 1 and calls == ["se_stop"]
 
 
 def test_page_break_keeps_whole_paragraph_and_clears_on_blank_step(renderer):
@@ -139,10 +199,10 @@ def test_matches_approved_binary_ink_and_screen_tone(renderer):
     renderer.set_dialogue("田", "桃子")
     renderer.skip_text()
     screen = frame()
-    assert screen.get_at((19, 332)).r == 255
-    assert screen.get_at((20, 332)).r == 0
-    assert 152 <= screen.get_at((21, 332)).r <= 153
-    assert screen.get_at((21, 333)).r == 0
+    assert screen.get_at((23, 350)).r == 255
+    assert screen.get_at((24, 350)).r == 0
+    assert 152 <= screen.get_at((25, 350)).r <= 153
+    assert screen.get_at((25, 351)).r == 0
     renderer.set_dialogue("田", "ナレ")
     renderer.skip_text()
     screen = frame()
@@ -162,6 +222,18 @@ def test_matches_approved_binary_ink_and_screen_tone(renderer):
                 assert value == 0
             else:
                 assert value == screen.get_at((0, 0)).r
+
+
+def test_speech_reserves_ruby_space_before_reveal(renderer):
+    renderer.set_dialogue("田" * 28 + "{東京|とうきょう}" + "田" * 29, "桃子")
+    page = renderer.win95
+    assert len(page.rows) == 3
+    assert page.pitch == 33
+    assert page.body_top - page.name_y >= 32
+    assert page.last_row_y(page.limit) == 432
+    renderer.set_dialogue("田" * 84, "桃子")
+    assert page.pitch == 25 and page.body_top == 382
+    assert page.last_row_y(page.limit) == 432
 
 
 def test_editor_preserves_inline_mode():
@@ -226,7 +298,7 @@ def test_pink_ink_matches_in_speech_and_backlog(renderer, speaker, force_female)
     backlog.render()
     history = pg.transform.scale(renderer.screen, (640, 480))
 
-    for area in (pg.Rect(40, 345, 58, 18), pg.Rect(40, 373, 22, 20)):
+    for area in (pg.Rect(34, 358, 58, 18), pg.Rect(34, 382, 22, 20)):
         def pink_pixels(surface):
             return {
                 (x, y) for x in range(area.left, area.right) for y in range(area.top, area.bottom)
@@ -260,3 +332,154 @@ def test_monologue_restores_per_paragraph_color(renderer):
     data["history"] = [["田", 0]]
     renderer.win95.restore(data)
     assert renderer.win95.history == [("田", 0, False)]
+
+
+def test_hud_clock_follows_revealed_characters_and_save(renderer):
+    from dialogue.event_datetime import EventDateTime
+    renderer.date_display_enabled = True
+    renderer.set_event_datetime(EventDateTime(1999, 6, 7, "08:00"))
+    for _ in range(10):
+        renderer.set_dialogue("あ" * 24, "桃子")
+        renderer.skip_text()
+    renderer.set_dialogue("あ" * 20, "桃子")
+    renderer.displayed_chars = 9
+    assert renderer._date_labels() == ("1999-06-07", "平成11年（1999年）6月7日（月）", "08:00", "雨 21.0℃")
+    shell = DialogueSubsystem.__new__(DialogueSubsystem)
+    shell.current_event_id = "E001"
+    shell.event_file = "events/E001.ks"
+    shell.game_state = {"text_renderer": renderer}
+    snapshot = json.loads(json.dumps(shell.export_save_state()))
+    renderer.skip_text()
+    assert renderer._date_labels()[2] == "08:01"
+    shell.restore_save_state(snapshot)
+    assert renderer._date_labels()[2] == "08:00"
+    renderer.displayed_chars += 1
+    assert renderer._date_labels()[2] == "08:01"
+
+
+def test_hud_activity_and_rca(renderer, monkeypatch):
+    from core.runtime.composite import Composite
+    from core.runtime.window_controller import WindowController
+    from dialogue.controller2 import handle_events
+    from dialogue.event_datetime import EventDateTime
+    from unittest.mock import Mock
+
+    renderer.date_display_enabled = True
+    renderer.set_event_datetime(EventDateTime(1999, 6, 7, "08:00"))
+    renderer.set_dialogue("テスト", "桃子")
+    renderer.skip_text()
+    hud = renderer.win95.hud
+
+    def frame(ticks):
+        monkeypatch.setattr(pg.time, "get_ticks", lambda: ticks)
+        renderer.screen.fill("black")
+        renderer.render()
+        return pg.transform.scale(renderer.screen, (640, 480))
+
+    base = frame(0)
+    assert len(hud.items) == 5
+    assert not pg.surfarray.array3d(frame(2999))[386:, :24].any()
+    frame(3000)
+    assert hud.offset == 90
+    visible = frame(9000)
+    assert hud.offset == 270
+    assert pg.surfarray.array3d(visible)[386:, :24].any()
+    assert not pg.surfarray.array3d(base)[386:, :24].any()
+
+    window = WindowController(pg.display.get_surface(), renderer.screen, pixel_size=(640, 480))
+    window.cursor = None
+    window._composite = Composite(3)
+    assert window.present_virtual_screen()
+    assert pg.surfarray.array3d(window._pixel_frame)[386:, :24].any()
+    assert not (pg.surfarray.array3d(window._pixel_frame)[:, :24] ==
+                pg.surfarray.array3d(visible)[:, :24]).all()
+    Composite(3).apply(visible)
+    assert pg.image.tobytes(window._pixel_frame, "RGB") == pg.image.tobytes(visible, "RGB")
+
+    gs = dict(text_renderer=renderer, backlog_manager=Mock(), choice_renderer=Mock())
+    gs["backlog_manager"].is_showing_backlog.return_value = False
+    motion = pg.event.Event(pg.MOUSEMOTION, pos=(1, 1), rel=(1, 1), buttons=(0, 0, 0))
+    handle_events(gs, renderer.screen, [motion])
+    def density(ticks):
+        return pg.surfarray.array3d(frame(ticks))[386:, :24, 0].astype(bool).sum()
+
+    full = density(9001)
+    assert 0 < density(9120) < full
+    handle_events(gs, renderer.screen, [motion])
+    assert density(9360) == 0
+    renderer.auto_mode = True
+    assert pg.surfarray.array3d(frame(10000))[:40, 26:44].any()
+    renderer.toggle_skip_mode()
+    assert hud.offset == 300
+    assert density(12120) == 0
+    assert 0 < density(12240) < density(12360)
+    assert hud.offset == 371 and hud.cached[1] == "SKIP"
+
+
+def test_hud_news_calendar_and_bounds():
+    from datetime import date, timedelta
+    from dialogue.dialogue_hud import clock_at, news_by_date
+    news = news_by_date()
+    for n in range(26):
+        day = date(1999, 6, 6) + timedelta(days=n)
+        stories = news[day.isoformat()]
+        assert len({item["text"] for item in stories}) >= 5
+        assert all(item["source"].startswith("https://") for item in stories)
+    assert clock_at("", 250) == ""
+    assert clock_at("08:59", 250) == "09:00"
+    assert clock_at("08:59", 750, "09:01") == "09:01"
+    assert clock_at("23:59", 250) == "23:59"
+
+
+def test_hud_rim_and_blink_are_independent_of_news(renderer, monkeypatch):
+    import numpy as np
+    from dialogue.event_datetime import EventDateTime
+
+    renderer.date_display_enabled = True
+    renderer.set_event_datetime(EventDateTime(1999, 6, 7, "08:00"))
+    hud = renderer.win95.hud
+
+    def frame(ticks, light=210):
+        monkeypatch.setattr(pg.time, "get_ticks", lambda: ticks)
+        renderer.screen.fill((light,) * 3)
+        renderer.render()
+        return pg.surfarray.array3d(pg.transform.scale(renderer.screen, (640, 480)))[:, :44, 0]
+
+    on = frame(0)
+    assert np.array_equal(frame(499), on)
+    off = frame(500)
+    xs, ys = np.nonzero(on != off)
+    assert 240 <= xs.min() <= xs.max() < 252
+    assert 5 <= ys.min() <= ys.max() < 23
+    assert np.array_equal(frame(1000), on)
+    assert np.all(pg.surfarray.array_alpha(hud.strip)[hud.rim] == 145)
+    frame(1010, 32)
+    assert not pg.surfarray.array_alpha(hud.strip)[hud.rim].any()
+    for i in range(32):
+        frame(3000 + round(i * 1000 / 30))
+        assert hud.offset == 90 + i
+
+
+@pytest.mark.parametrize("mode", ["auto_mode", "skip_mode"])
+@pytest.mark.parametrize("solo", [False, True])
+def test_active_hud_label_pulses_without_disappearing(renderer, monkeypatch, mode, solo):
+    from dialogue.event_datetime import EventDateTime
+    renderer.date_display_enabled = True
+    renderer.set_event_datetime(EventDateTime(1999, 6, 7, "08:00"))
+    renderer.set_dialogue("本文", "桃子", monologue=solo)
+    renderer.skip_text()
+    setattr(renderer, mode, True)
+
+    def light(t):
+        monkeypatch.setattr(pg.time, "get_ticks", lambda: t)
+        renderer.screen.fill("black")
+        renderer.render()
+        frame = pg.transform.scale(renderer.screen, (640, 480))
+        return tuple(pg.surfarray.array3d(frame)[:40, 26:44].max(axis=(0, 1)))
+
+    peak = light(0)
+    assert peak[0] > peak[1] > peak[2] > 0
+    assert 0 < light(1000)[0] < peak[0]
+    assert light(2000) == peak
+    setattr(renderer, mode, False)
+    assert light(2001) == (0, 0, 0)

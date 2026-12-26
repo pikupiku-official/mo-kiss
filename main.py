@@ -1,5 +1,4 @@
 ﻿"""
-メインアプリケーション - ビジュアルノベルゲーム
 
 このファイルは起動、依存関係の配線、メインループだけを担当します。
 画面ライフサイクル、ゲーム進行、OPTION、ウィンドウ処理は専用クラスへ委譲します。
@@ -57,7 +56,7 @@ from core.flow.session_flow import SessionFlow
 from core.ui.option_subsystem import OptionSubsystem
 from core.services.save_manager import get_save_manager
 from core.services.settings_manager import get_settings_manager
-from core.ui.loading_screen import show_loading, hide_loading
+from core.ui.loading_screen import event_loading_label, loading_progress
 from core.flow.scene_manager import SceneManager
 from core.runtime.window_controller import WindowController
 from core.runtime.window_frame import GameWindowFrame
@@ -161,7 +160,13 @@ class GameApplication:
         )
         day = day_flow.state.date
         clock = day_flow.schedule.clock_text(day_flow.state.current_event_id)
-        dialogue.game_state["text_renderer"].set_event_datetime(EventDateTime(day.year, day.month, day.day, clock))
+        renderer = dialogue.game_state["text_renderer"]
+        renderer.set_event_datetime(EventDateTime(day.year, day.month, day.day, clock))
+        if getattr(renderer, "win95", None):
+            remaining = (day_flow.state.queue or ())[day_flow.state.position + 1:]
+            renderer.win95.hud.next_clock = next(
+                (t for event in remaining if (t := day_flow.schedule.clock_text(event))), ""
+            )
         return dialogue
 
     def _get_session_flow(self):
@@ -196,6 +201,13 @@ class GameApplication:
                 self.window_surface,
                 self.virtual_screen,
             )
+        advance_blocked = getattr(self.current_subsystem, "advance_blocked", None)
+        self.window_controller.set_pointer_blocked(
+            advance_blocked is not None
+            and not self.option_subsystem
+            and not self.slot_screen
+            and advance_blocked()
+        )
         presented = self.window_controller.present_virtual_screen()
         self.window_surface = self.window_controller.window_surface
         return presented
@@ -348,10 +360,8 @@ class GameApplication:
         if pygame.time.get_ticks() >= self._option_notice_until_ms:
             self._option_notice = ""
             return
-        font_path = os.path.join(
-            os.path.dirname(__file__), "fonts", "MPLUS1p-Medium.ttf"
-        )
-        font = pygame.font.Font(font_path if os.path.exists(font_path) else None, 36)
+        from core.ui.classic import system_pixel_font
+        font = system_pixel_font(36)
         text = font.render(self._option_notice, True, (255, 255, 255))
         padding = 24
         rect = text.get_rect(center=(self.screen.get_width() // 2, 80))
@@ -435,15 +445,16 @@ class GameApplication:
 
         try:
             if request.display_loading:
-                show_loading('イベントを読み込み中...', self.window_surface)
-            dialogue = self._create_dialogue(event_file)
-            if request.display_loading:
-                hide_loading()
+                with (
+                    self.window_controller.loading_pointer(),
+                    loading_progress(event_loading_label, self.virtual_screen, present=self._present_virtual_screen),
+                ):
+                    dialogue = self._create_dialogue(event_file)
+            else:
+                dialogue = self._create_dialogue(event_file)
             self.switch_to(dialogue, 'dialogue')
         except Exception as e:
             print(f'❌ 会話モード初期化エラー: {e}')
-            if request.display_loading:
-                hide_loading()
             self.switch_to_menu()
 
     def switch_to_dialogue(

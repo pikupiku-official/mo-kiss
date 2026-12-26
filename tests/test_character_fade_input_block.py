@@ -16,6 +16,28 @@ from dialogue.scenario_manager import _ir_default_on_advance
 from dialogue.controller2 import _update_ir_active_anims
 
 
+def test_advance_cursor_only_blocks_unavailable_clicks(monkeypatch):
+    from dialogue.dialogue_subsystem import DialogueSubsystem
+
+    dialogue = DialogueSubsystem.__new__(DialogueSubsystem)
+    dialogue.game_state = state = {
+        "backlog_manager": DummyBacklogManager(),
+        "choice_renderer": DummyChoiceRenderer(),
+        "text_renderer": DummyTextRenderer(),
+    }
+    assert not dialogue.advance_blocked()
+    state["character_transitions"] = {"momoko": {"pending_render": True}}
+    assert dialogue.advance_blocked()
+    state["text_renderer"].skip_mode = True
+    assert not dialogue.advance_blocked()
+    state["text_renderer"].skip_mode = False
+    state["character_transitions"].clear()
+    state["cg_state"] = {"transition": {"duration": 250}}
+    assert dialogue.advance_blocked()
+    monkeypatch.setattr(state["backlog_manager"], "is_showing_backlog", lambda: True)
+    assert not dialogue.advance_blocked()
+
+
 def test_blocked_advance_events_are_discarded_until_keyup():
     game_state = {
         "character_transitions": {"momoko": {"pending_render": True}},

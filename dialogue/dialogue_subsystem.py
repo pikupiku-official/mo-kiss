@@ -78,9 +78,9 @@ class DialogueSubsystem(SubsystemBase):
 
         self.game_state["current_event_id"] = self.current_event_id
         text_renderer = self.game_state.get("text_renderer")
-        if text_renderer is not None:
-            if story_flags_path is not None and _cfg.DIALOGUE_STYLE == "win95":
-                text_renderer.enable_win95()
+        if text_renderer is not None and story_flags_path is not None:
+            from dialogue.text_renderer import configure_story_text
+            configure_story_text(text_renderer)
         from dialogue.event_datetime import apply_event_datetime
         if text_renderer is not None:
             apply_event_datetime(
@@ -99,6 +99,17 @@ class DialogueSubsystem(SubsystemBase):
     # ─────────────────────────────────────────────
     # SubsystemBase 実装
     # ─────────────────────────────────────────────
+
+    def advance_blocked(self):
+        """Match the click gate, including the click that cancels skip mode."""
+        from dialogue.controller2 import is_input_blocked
+
+        state = self.game_state
+        if state["backlog_manager"].is_showing_backlog():
+            return False
+        if not state["choice_renderer"].is_choice_showing() and getattr(state.get("text_renderer"), "skip_mode", False):
+            return False
+        return bool(is_input_blocked(state))
 
     def on_enter(self):
         """サブシステム開始時: 座標系を仮想画面モードにリセットし元値を退避。対話・BGM再生を開始"""
@@ -524,30 +535,8 @@ class DialogueSubsystem(SubsystemBase):
             surface=surface_summary(self.virtual_screen),
         )
 
-        # UI エレメント（テキストボックス等）
-        # if 'image_manager' in gs and 'images' in gs:
-        #     gs['image_manager'].draw_ui_elements(
-        #         self.virtual_screen, gs['images'], gs.get('show_text', True)
-        #     )
-
-        # 選択肢 / テキスト
-        choice_showing = False
-        if 'choice_renderer' in gs:
-            choice_showing = gs['choice_renderer'].is_choice_showing()
-
-        if (gs.get("show_text", True) and not choice_showing
-                and not gs["backlog_manager"].is_showing_backlog()):
-            from dialogue.controller2 import draw_playback_controls
-            draw_playback_controls(gs, self.virtual_screen)
-        if 'text_renderer' in gs:
-            if not choice_showing:
-                gs['text_renderer'].render_text_window(gs)
-            else:
-                # 選択肢表示中はトーク文を隠し、日付時刻だけ表示
-                gs['text_renderer'].render_date()
-
-        if choice_showing:
-            gs['choice_renderer'].render()
+        from dialogue.controller2 import draw_dialogue_ui
+        draw_dialogue_ui(gs, self.virtual_screen)
 
         # 通知や入力ブロック表示も会話文字ではないため、バックログの
         # 暗幕より先に描画する。

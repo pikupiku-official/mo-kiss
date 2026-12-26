@@ -46,12 +46,8 @@ class TestPathUtilsUnification:
                     f"save_manager.py に __file__ ベースのパスが残っています: {line.strip()}"
                 )
 
-    def test_loading_screen_uses_get_project_root(self):
-        """loading_screen.py が get_project_root を使っている"""
-        assert 'get_project_root' in LOADING_SRC, \
-            "loading_screen.py に get_project_root がありません"
+    def test_loading_screen_uses_shared_font(self):
+        assert 'system_pixel_font(' in LOADING_SRC
 
-    def test_choice_renderer_uses_get_project_root(self):
-        """dialogue/choice_renderer.py が get_project_root を使っている"""
-        assert 'get_project_root' in CHOICE_SRC, \
-            "choice_renderer.py に get_project_root がありません"
+    def test_choice_renderer_uses_shared_font(self):
+        assert 'game_font_path()' in CHOICE_SRC

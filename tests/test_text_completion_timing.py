@@ -121,6 +121,12 @@ def test_skip_completes_the_paragraph_without_waiting_for_another_frame(monkeypa
 
     assert renderer.displayed_chars == renderer._total_base_chars
     assert renderer.is_text_complete
+    assert not renderer.is_ready_for_auto_advance()
+    monkeypatch.setattr("pygame.time.get_ticks", lambda: 309)
+    renderer.update()
+    assert not renderer.is_ready_for_auto_advance()
+    monkeypatch.setattr("pygame.time.get_ticks", lambda: 310)
+    renderer.update()
     assert renderer.is_ready_for_auto_advance()
     assert not renderer.punctuation_waiting
 

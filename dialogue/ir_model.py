@@ -11,6 +11,16 @@ ON_ADVANCE_INTERRUPT = "interrupt"
 ON_ADVANCE_CONTINUE = "continue"
 
 
+def line_presentation(line, speaker, opening_narration=False):
+    """Line overrides do not change the speaker or inherit into the next line."""
+    suffix = line.rsplit("」", 1)[-1]
+    if "[dialogue]" in suffix:
+        return {"monologue": False}
+    if "[monologue]" in suffix or opening_narration or speaker in MONOLOGUE_SPEAKERS:
+        return {"monologue": True}
+    return {}
+
+
 def make_text(
     speaker: str,
     body: str,

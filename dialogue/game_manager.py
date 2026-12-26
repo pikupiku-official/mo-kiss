@@ -211,6 +211,7 @@ def initialize_game(dialogue_file="events/E001.ks", *, story_flags_path=None, re
     }
     from .character_images import prepare_character_images
     prepare_character_images(game_state)
+    se_manager.prepare_effects(ir_data["steps"])
     return game_state
 
 def initialize_first_scene(game_state):

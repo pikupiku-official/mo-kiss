@@ -37,7 +37,12 @@ def get_scaled_background(image, new_width, new_height):
         return _bg_scaled_cache[cache_key]
     
     # スケーリングして新しい画像を作成
-    scaled_image = pygame.transform.scale(image, (new_width, new_height))
+    if image.get_size() == (640, 480) and (new_width, new_height) == (1440, 1080):
+        # Match the final 640x480 sampling grid, including single dither dots.
+        from core.ui.classic import ClassicCanvas
+        scaled_image = ClassicCanvas.scale_for_stage(image, (new_width, new_height))
+    else:
+        scaled_image = pygame.transform.scale(image, (new_width, new_height))
     
     # キャッシュに保存（最大20個まで - 背景は大きいため少なめ）
     if len(_bg_scaled_cache) >= 20:

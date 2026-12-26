@@ -4,36 +4,57 @@ from __future__ import annotations
 
 import pygame
 
-from dialogue.choice_renderer import ChoiceRenderer
+from core.config import CHOICE_HIGHLIGHT_COLOR
+from core.ui.classic import CLASSIC_SIZE, ClassicCanvas, PAPER
+from core.ui.pixel_text import BODY_SIZE, LINE_HEIGHT, PixelText
+
+
+class MenuCanvas(ClassicCanvas):
+    def __init__(self, screen):
+        super().__init__(screen)
+        self.typeface = PixelText()
+
+    def stage_rect(self, rect):
+        """Convert canvas edges to the coordinates used by input events."""
+        sx = self.screen.get_width() / CLASSIC_SIZE[0]
+        sy = self.screen.get_height() / CLASSIC_SIZE[1]
+        x, y = round(rect.left * sx), round(rect.top * sy)
+        return pygame.Rect(x, y, round(rect.right * sx) - x, round(rect.bottom * sy) - y)
+
+    def centered(self, text, y, *, x=320, color=PAPER, size=BODY_SIZE, width=592):
+        label = self.typeface.label(text, color, size, width)
+        self.surface.blit(label, label.get_rect(center=(x, y)))
 
 
 class DialogueChoiceList:
-    """A centered, keyboard and mouse operated list using dialogue glyphs."""
+    """Layout in game pixels, expose hit targets in stage coordinates."""
 
-    def __init__(
-        self,
-        screen: pygame.Surface,
-        choices,
-        *,
-        center_x: int | None = None,
-        center_y: int | None = None,
-        row_spacing: int = 78,
-        enabled=None,
-        renderer: ChoiceRenderer | None = None,
-    ):
-        self.screen = screen
-        self.renderer = renderer or ChoiceRenderer(screen)
+    def __init__(self, canvas, choices, *, center=(320, 240), row_spacing=LINE_HEIGHT,
+                 enabled=None, left=None, width=None):
+        self.canvas = canvas
         self.choices = list(choices)
         self.enabled = list(enabled) if enabled is not None else [True] * len(self.choices)
         if len(self.enabled) != len(self.choices):
             raise ValueError("enabled must have the same length as choices")
-        self.center_x = center_x if center_x is not None else screen.get_width() // 2
-        self.center_y = center_y if center_y is not None else screen.get_height() // 2
-        self.row_spacing = row_spacing
         self.selected_index = self._first_enabled_index()
-        self.rects: list[pygame.Rect] = []
         self._surfaces = {}
-        self._rebuild_layout()
+        self._rows = []
+        self.rects = []
+        self.left = left
+        self.width = width
+        y = center[1] - row_spacing * (len(self.choices) - 1) // 2
+        for index in range(len(self.choices)):
+            label = self._render_surface(index, PAPER)
+            row = pygame.Rect(0, 0, (width or label.get_width()) + 20, LINE_HEIGHT)
+            row.center = (center[0], y)
+            if left is not None:
+                row.left = left - 10
+            self._rows.append(row)
+            target = canvas.stage_rect(row)
+            if left is None:
+                target.centerx = round(center[0] * canvas.screen.get_width() / CLASSIC_SIZE[0])
+            self.rects.append(target)
+            y += row_spacing
 
     def _first_enabled_index(self):
         return next((index for index, value in enumerate(self.enabled) if value), -1)
@@ -41,39 +62,10 @@ class DialogueChoiceList:
     def _render_surface(self, index, color):
         key = (index, color)
         if key not in self._surfaces:
-            self._surfaces[key] = self.renderer._render_choice_with_grid_system(
-                self.choices[index], color
+            self._surfaces[key] = self.canvas.typeface.label(
+                self.choices[index], color, max_width=self.width
             )
         return self._surfaces[key]
-
-    @staticmethod
-    def _visible_bounds(surface: pygame.Surface) -> pygame.Rect:
-        bounds = surface.get_bounding_rect(min_alpha=1)
-        if bounds.width == 0 or bounds.height == 0:
-            return pygame.Rect(0, 0, 1, max(1, surface.get_height()))
-        return bounds
-
-    def _rebuild_layout(self):
-        self.rects = []
-        if not self.choices:
-            return
-        first_surface = self._render_surface(0, self.renderer.normal_color)
-        glyph_height = self._visible_bounds(first_surface).height
-        total_height = glyph_height + self.row_spacing * (len(self.choices) - 1)
-        first_center_y = self.center_y - total_height // 2 + glyph_height // 2
-
-        for index in range(len(self.choices)):
-            surface = self._render_surface(index, self.renderer.normal_color)
-            bounds = self._visible_bounds(surface)
-            center_y = first_center_y + index * self.row_spacing
-            self.rects.append(
-                pygame.Rect(
-                    self.center_x - bounds.width // 2 - 24,
-                    center_y - bounds.height // 2 - 10,
-                    bounds.width + 48,
-                    bounds.height + 20,
-                )
-            )
 
     def move(self, amount: int):
         if not self.choices or not any(self.enabled):
@@ -106,41 +98,13 @@ class DialogueChoiceList:
             return self.selected_index
         return -1
 
-    def render(self):
-        for index in range(len(self.choices)):
+    def render(self, *, focused=True):
+        for index, row in enumerate(self._rows):
+            color = CHOICE_HIGHLIGHT_COLOR if focused and index == self.selected_index else PAPER
             if not self.enabled[index]:
                 color = (105, 105, 105)
-            elif index == self.selected_index:
-                color = self.renderer.highlight_color
-            else:
-                color = self.renderer.normal_color
-            surface = self._render_surface(index, color)
-            bounds = self._visible_bounds(surface)
-            target = self.rects[index]
-            self.screen.blit(
-                surface,
-                (
-                    target.centerx - bounds.width // 2 - bounds.x,
-                    target.centery - bounds.height // 2 - bounds.y,
-                ),
-            )
-
-
-def draw_dialogue_text_centered(
-    screen: pygame.Surface,
-    renderer: ChoiceRenderer,
-    text: str,
-    center_y: int,
-    color=None,
-):
-    """Draw one dialogue-styled line centered on the screen."""
-    color = renderer.normal_color if color is None else color
-    surface = renderer._render_choice_with_grid_system(text, color)
-    bounds = DialogueChoiceList._visible_bounds(surface)
-    screen.blit(
-        surface,
-        (
-            screen.get_width() // 2 - bounds.width // 2 - bounds.x,
-            center_y - bounds.height // 2 - bounds.y,
-        ),
-    )
+            label = self._render_surface(index, color)
+            rect = label.get_rect(center=row.center)
+            if self.left is not None:
+                rect.left = self.left
+            self.canvas.surface.blit(label, rect)

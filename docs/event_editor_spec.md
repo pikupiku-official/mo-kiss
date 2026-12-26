@@ -28,7 +28,7 @@ EventEditorGUI (QMainWindow)
 ├── KSTextEditor              # テキスト編集ウィジェット（カスタムショートカット付き）
 ├── file_listbox              # KSファイル一覧（左パネル）
 ├── metadata fields           # events.csv連動メタデータフォーム
-├── PreviewWindow (別スレッド) # Pygameプレビューウィンドウ
+├── dialogue_preview_player.py (別プロセス) # Pygameプレビューウィンドウ
 │   └── dialogue subsystem   # IR実行エンジン（下記参照）
 ├── StepEditorDialog          # Step右クリック編集ダイアログ
 │   └── CharaCompositePreviewDialog  # 立ち絵合成プレビュー（別ウィンドウ）
@@ -55,7 +55,7 @@ KSファイル (.ks)
 
 | クラス | 役割 | 移植先 |
 |---|---|---|
-| `PreviewWindow` | Pygameゲームプレビュー（別スレッド） | Python APIサーバー（PNG返却） |
+| `dialogue_preview_player.py` | Pygameゲームプレビュー（別プロセス） | Python APIサーバー（PNG返却） |
 | `CharaPreviewCanvas` | 立ち絵ズーム・パンキャンバス | Canvas2D（フロントエンド） |
 | `CharaCompositePreviewDialog` | 立ち絵パーツ合成・選択UI | Python APIサーバー（Pillow合成）+ フロントエンドUI |
 | `StepEditorDialog` | Step編集ダイアログ（アクション・セリフ） | 既存 step-panel を拡張 |
@@ -215,53 +215,15 @@ torso → brow → cheek → eye → mouth → effect → accessory
 - マウスホイール：ズーム（0.02〜10.0）
 - ドラッグ：パン（位置移動）
 
-### 3-8. Pygameプレビュー（PreviewWindow）
+### 3-8. Pygameプレビュー
 
-別スレッド（または別プロセス/macOS）で動作。
+- 編集キャンバスは `tools/event_editor_scene.py` で本編と同じ `TextRenderer` を使い、話者名と本文の位置に編集用の領域を重ねる。
+- 最終確認画像は `QProcess` 経由で生成する。未保存の台詞を一時KSに書き出す場合も、日付の読み込みには元のイベントIDを使う。
+- 別ウィンドウ再生は `tools/dialogue_preview_player.py` を別プロセスで起動し、保存済みのKSと1始まりのステップ番号を渡す。
 
-**コマンドキュー（command_queue）：**
+最終確認と別ウィンドウ再生は `tools/event_editor_steps.py` でKSの台詞行を本編の処理位置に対応付ける。途中からの表示では、先行する独白や改ページを順に反映する。会話窓、日付、名前と本文は本編の `draw_dialogue_ui` で描画する。最終確認の静止画では選択肢を非表示にする。
 
-```python
-{'type': 'load', 'file': path, 'jump_to_paragraph': N}  # KS読み込み
-{'type': 'reload', 'keep_position': True}                 # リロード
-{'type': 'jump', 'paragraph': N}                          # 段落ジャンプ
-{'type': 'stop'}                                          # 停止
-```
-
-**ステータスキュー（status_queue）：**
-
-```python
-("initialized", True)
-("loaded", True)
-("paragraph_update", N)  # 現在段落がchangeした
-("error", str)
-("quit", True)
-("stopped", True)
-```
-
-**描画パイプライン（30fps）：**
-
-```
-draw_background(game_state)
-  ↓
-draw_characters(game_state)
-  ↓
-draw_fade_overlay(game_state)
-  ↓
-image_manager.draw_ui_elements(...)   # UIフレーム（テキストウィンドウ背景等）
-  ↓
-text_renderer.render_text_window(...) # テキスト・名前表示
-  ↓
-choice_renderer.render()              # 選択肢（表示中のみ）
-  ↓
-backlog_manager.render()              # バックログ
-  ↓
-notification_manager.render()         # 通知
-  ↓
-smoothscale → window.blit            # スケーリング表示
-```
-
-**仮想解像度:** `VIRTUAL_WIDTH × VIRTUAL_HEIGHT`（`core/config.py` 定義）
+表示時は仮想画面を640×480に最近傍法で縮小し、別ウィンドウのサイズに合わせて縦横比を保って表示する。
 
 ---
 

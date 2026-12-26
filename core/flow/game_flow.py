@@ -168,7 +168,7 @@ class GameFlowController:
         day_flow = self.application.day_flow
         event_id = day_flow.prepare_current_event()
         if event_id is not None:
-            self.handle(StartDialogue(f"events/{event_id}.ks", display_loading=False))
+            self.handle(StartDialogue(f"events/{event_id}.ks"))
         else:
             day_flow.finish_day()
             self.application.switch_to_day_schedule()

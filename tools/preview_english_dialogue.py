@@ -86,7 +86,7 @@ def main():
                    ((i % 2) * 720, (i // 2) * 540))
     pygame.image.save(sheet, str(args.output_dir / 'contact-sheet.png'))
     report = {
-        'english_font': config.ENGLISH_FONT_FILENAME,
+        'english_font': renderer._get_dialogue_font_path(),
         'english_font_size': config.ENGLISH_FONT_SIZE,
         'char_spacing_px': renderer.char_spacing,
         'dialogue_position': [renderer.text_start_x, renderer.text_start_y],

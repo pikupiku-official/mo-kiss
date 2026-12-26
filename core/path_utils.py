@@ -59,6 +59,12 @@ def get_font_path(font_filename):
     return os.path.abspath(font_path)
 
 
+def game_font_path():
+    """Use the fixed-width first face of the Windows MS Gothic collection."""
+    path = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts", "msgothic.ttc")
+    return path if os.path.isfile(path) else get_font_path("MPLUS1p-Medium.ttf")
+
+
 def get_resource_path(resource_type, filename):
     """
     リソースファイルの絶対パスを取得

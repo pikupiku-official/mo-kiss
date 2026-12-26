@@ -1,60 +1,35 @@
 """Pixel-aligned speech and narration on the 640 x 480 game canvas."""
 
 from functools import lru_cache
-import os
-from pathlib import Path
-import unicodedata
 
 import pygame as pg
-from pygame import freetype
 
 from core.config import CHARACTER_GENDERS, TEXT_COLOR, TEXT_COLOR_FEMALE
-from core.path_utils import get_font_path
-from core.ui.classic import ClassicCanvas, CLASSIC_SIZE, PAPER
+from core.ui.pixel_text import (
+    BODY_SIZE, NAME_SIZE, LINE_HEIGHT, PixelText, display_char, measure, paint_ink,
+)
+from core.ui.classic import ClassicCanvas, CLASSIC_SIZE
 from .ir_model import MONOLOGUE_SPEAKERS
 from .text_layout import build_layout
+from .dialogue_hud import DialogueHUD
 
-LINE_HEIGHT = 30
-TEXT_X = 40
-NAME_X = 42
-
-
-def paint_ink(layer, ink, marker=None):
-    ink.blit(ink.copy(), (1, 0))
-    if marker is not None:
-        x, y = marker
-        pg.draw.polygon(ink, PAPER, [(x, y), (x + 10, y), (x + 5, y + 6)])
-    shadow = ink.copy()
-    shadow.fill((0, 0, 0, 255), special_flags=pg.BLEND_RGBA_MULT)
-    layer.blit(shadow, (2, 2))
-    layer.blit(ink, (0, 0))
+TEXT_X = 34
+SOLO_X = 40
+NAME_X = TEXT_X
+SPEECH_PITCH = 25
+NAME_HEIGHT = 24
+BODY_Y = 382
+PANEL_X = 24
+PANEL_BOTTOM = 464
 
 
 def text_color(speaker, force_female):
     return TEXT_COLOR_FEMALE if force_female or CHARACTER_GENDERS.get(speaker) == "female" else TEXT_COLOR
 
 
-def display_char(char):
-    # Keep the original string and logical character indices for history and saves.
-    if char == "⻄":
-        return "西"
-    if char == "⼾":
-        return "戸"
-    if "⼀" <= char <= "⿕":
-        return unicodedata.normalize("NFKC", char)
-    return char
-
-
-def advance(char):
-    return 10 if unicodedata.east_asian_width(char) in ("Na", "H", "N") else 20
-
-
-def measure(text):
-    return sum(advance(char) for char in text)
-
-
-def speech_window():
-    panel = pg.Surface((600, 132), pg.SRCALPHA)
+@lru_cache(maxsize=4)
+def speech_window(top):
+    panel = pg.Surface((640 - 2 * PANEL_X, PANEL_BOTTOM - top), pg.SRCALPHA)
     panel.fill((0, 0, 0, 102))
     alpha = pg.surfarray.pixels_alpha(panel)
     alpha[::2, ::2] = alpha[1::2, 1::2] = 255
@@ -62,15 +37,13 @@ def speech_window():
     return panel
 
 
-class Win95Dialogue:
+class Win95Dialogue(PixelText):
     """Keep only the paragraphs on the current page, never replay KS actions."""
 
     def __init__(self):
-        freetype.init()
-        system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "Fonts" / "msgothic.ttc"
-        self.font_path = str(system) if system.is_file() else get_font_path("MPLUS1p-Medium.ttf")
-        self.fonts = {}
-        self.window = speech_window()
+        super().__init__()
+        self.hud = DialogueHUD(self)
+        self.pitch = SPEECH_PITCH
         self.solo = False
         self.separator = False
         self.speaker = ""
@@ -94,6 +67,10 @@ class Win95Dialogue:
     def _select_page(self, first):
         self.first = first
         end = first + self.capacity
+        # Reserve annotation space for the whole page before typing starts.
+        annotated = any(g.source.ruby or g.source.boten
+                        for row in self.rows[first:end] for g in row.glyphs)
+        self.pitch = LINE_HEIGHT if self.solo else (33 if annotated else SPEECH_PITCH)
         self.limit = self.rows[end].start if end < len(self.rows) else self.layout(self.text).total_chars
         self._cache_key = None
 
@@ -114,16 +91,25 @@ class Win95Dialogue:
         if self._top() + (len(self.rows) - 1) * LINE_HEIGHT + 20 > 460:
             self.history.clear()
 
+    @property
+    def body_top(self):
+        """Top of the current paragraph on the 640×480 canvas."""
+        return self._top()
+
+    @property
+    def name_y(self):
+        return self._top() - NAME_HEIGHT - (self.pitch - SPEECH_PITCH)
+
     def _top(self):
         if not self.solo:
-            return 373 if self.speaker else 358
+            return BODY_Y - 2 * (self.pitch - SPEECH_PITCH) - (0 if self.speaker else NAME_HEIGHT // 2)
         return 35 + sum((len(self.layout(t).lines) - start) * LINE_HEIGHT + 12
                         for t, start, _ in self.history)
 
     def last_row_y(self, count):
         visible = self.rows[self.first:self.first + self.capacity]
         shown = sum(row.activation <= count for row in visible)
-        return self._top() + max(0, shown - 1) * LINE_HEIGHT
+        return self._top() + max(0, shown - 1) * self.pitch
 
     def next_page(self):
         if self.first + self.capacity >= len(self.rows):
@@ -134,9 +120,12 @@ class Win95Dialogue:
 
     def snapshot(self, count):
         return dict(monologue=self.solo, history=list(self.history), first=self.first,
-                    displayed=count, break_before_next=self.break_before_next)
+                    displayed=count, break_before_next=self.break_before_next,
+                    previous_chars=self.hud.previous_chars)
 
     def restore(self, saved):
+        self.hud.previous_chars = saved.get("previous_chars", 0)
+        self.hud.activity()
         self.history = [
             (text, start, bool(flags and flags[0]))
             for text, start, *flags in saved.get("history", [])
@@ -146,43 +135,29 @@ class Win95Dialogue:
         self._select_page(first if 0 <= first < len(self.rows) else 0)
         return max(self.rows[self.first].start, min(self.limit, saved["displayed"]))
 
-    def _font(self, px):
-        if px not in self.fonts:
-            font = freetype.Font(self.font_path, px)
-            font.antialiased = False
-            font.use_bitmap_strikes = True
-            self.fonts[px] = font
-        return self.fonts[px]
-
-    def _write(self, surface, x, y, text, px, *, color=PAPER, gap=0):
-        font = self._font(px)
-        for char in text:
-            if not char.isspace():
-                font.render_to(surface, (x, y), display_char(char), color)
-            x += (px if advance(char) == 20 else px // 2) + gap
-        return x
-
     def draw_name(self, target, name, y, color):
-        self._write(target, NAME_X, y, name, 16, color=color, gap=2)
+        self._write(target, NAME_X, y, name, NAME_SIZE, color=color)
 
-    def draw_line(self, target, row, y, color, *, count=None, renderer=None):
+    def draw_line(self, target, row, y, color, *, count=None, history=False):
         if count is None:
             count = row.end
         ruby = {}
-        end = TEXT_X
+        solo = self.solo and not history
+        origin = SOLO_X if solo else TEXT_X
+        end = origin
         for glyph in row.glyphs:
             char = glyph.source
             if char.index >= count:
                 break
-            x = TEXT_X + glyph.x
-            end = self._write(target, x, y, char.char, 18, color=color)
+            x = origin + glyph.x
+            end = self._write(target, x, y, char.char, NAME_SIZE if solo else BODY_SIZE, color=color)
             if char.boten:
                 pg.draw.circle(target, color, (x + glyph.width // 2, y - 5), 1)
             if char.ruby:
                 ruby.setdefault(char.group, []).append(glyph)
         for group in ruby.values():
             reading = group[0].source.ruby
-            left = TEXT_X + group[0].x
+            left = origin + group[0].x
             width = group[-1].x + group[-1].width - group[0].x
             for i, c in enumerate(reading):
                 x = left + round((i + .5) * width / len(reading)) - 5
@@ -190,40 +165,49 @@ class Win95Dialogue:
         return end
 
     def render(self, renderer, marker, date_labels, *, date_only=False):
+        self._render_page(renderer, marker, date_only)
+        if date_labels:
+            self.hud.draw(renderer, date_labels)
+
+    def _render_page(self, renderer, marker, date_only):
         screen = renderer.screen
         count = renderer.displayed_chars
-        key = (count, marker, date_labels, date_only, screen.get_size())
+        key = (count, marker, date_only, screen.get_size())
         if key == self._cache_key:
             screen.blit(self._cached_layer, (0, 0))
             return
         canvas = ClassicCanvas(screen)
         layer = canvas.surface
         ink = pg.Surface(CLASSIC_SIZE, pg.SRCALPHA)
-        if date_labels:
-            self._write(ink, 10, 6, "  ".join(filter(None, date_labels)), 14)
         marker_pos = None
         if self.text and not date_only:
             color = text_color(self.speaker, self.force_female)
             if self.solo:
                 layer.fill((0, 0, 0, 128))
             else:
-                layer.blit(self.window, (20, 332))
-                self.draw_name(ink, self.speaker, 345, color)
+                top = self.name_y - 8 if self.speaker else self._top() - 8 - (self.pitch - SPEECH_PITCH)
+                layer.blit(speech_window(top), (PANEL_X, top))
+                self.draw_name(ink, self.speaker, self.name_y, color)
             y = 35
             for text, start, force_female in self.history:
                 layout = self.layout(text)
                 for row in layout.lines[start:]:
-                    self.draw_line(ink, row, y, text_color(self.speaker, force_female), renderer=renderer)
+                    self.draw_line(ink, row, y, text_color(self.speaker, force_female))
                     y += LINE_HEIGHT
                 y += 12
             end, y = TEXT_X, self._top()
             for row in self.rows[self.first:self.first + self.capacity]:
                 if row.activation > count or self.separator:
                     break
-                end = self.draw_line(ink, row, y, color, count=count, renderer=renderer)
-                y += LINE_HEIGHT
+                end = self.draw_line(ink, row, y, color, count=count)
+                y += self.pitch
             if marker:
-                marker_pos = (end + 8, y - 21) if self.solo and not self.separator else (592, 444)
+                if self.separator:
+                    marker_pos = (SOLO_X, self.body_top + 9)
+                elif self.solo:
+                    marker_pos = (end + 8, y - 21)
+                else:
+                    marker_pos = (599, 444)
         paint_ink(layer, ink, marker_pos)
         self._cached_layer = canvas.scaled_surface()
         self._cache_key = key

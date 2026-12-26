@@ -70,6 +70,22 @@ def draw_playback_controls(game_state, screen):
         if getattr(renderer, f"{name}_mode", False):
             pygame.draw.rect(screen, (255, 220, 110), rect.inflate(6, 6), 2)
 
+def draw_dialogue_ui(game_state, screen):
+    """Draw the campaign speech, date and controls in the same order in previews."""
+    choice = game_state.get("choice_renderer")
+    choosing = choice is not None and choice.is_choice_showing()
+    renderer = game_state.get("text_renderer")
+    if renderer is not None:
+        if choosing:
+            renderer.render_date()
+        else:
+            if game_state.get("show_text", True) and not game_state["backlog_manager"].is_showing_backlog():
+                draw_playback_controls(game_state, screen)
+            renderer.render_text_window(game_state)
+    if choosing:
+        choice.render()
+
+
 def setup_text_renderer_settings(game_state):
     """TextRendererの新しい遅延設定を初期化"""
     text_renderer = game_state.get('text_renderer')
@@ -154,7 +170,7 @@ def handle_mouse_click(game_state, mouse_pos, screen):
     if not game_state['choice_renderer'].is_choice_showing():
         # Playback toggles above remain responsive during a fade. Only the
         # advance action waits for the visual step to finish.
-        if is_input_blocked(game_state):
+        if is_input_blocked(game_state) and not getattr(game_state.get("text_renderer"), "skip_mode", False):
             return
         print("[CLICK] 通常クリック処理（Enterキーと同様）")
         handle_enter_key(game_state)
@@ -176,7 +192,7 @@ def _discard_blocked_gameplay_events(game_state, events):
             advance_key_held = False
             continue
         if event.type == pygame.KEYDOWN and event.key in advance_keys:
-            if blocked or advance_key_held or advance_seen or getattr(event, "repeat", False):
+            if (blocked and not getattr(game_state.get("text_renderer"), "skip_mode", False)) or advance_key_held or advance_seen or getattr(event, "repeat", False):
                 advance_key_held = True
                 continue
             advance_key_held = True
@@ -196,6 +212,10 @@ def handle_events(game_state, screen, events=None):
         return False  # KSファイル終了を通知
 
     events = pygame.event.get() if events is None else events
+    style = getattr(game_state.get("text_renderer"), "win95", None)
+    if style and any(e.type in (pygame.MOUSEMOTION, pygame.MOUSEBUTTONDOWN,
+                                pygame.MOUSEWHEEL, pygame.KEYDOWN) for e in events):
+        style.hud.activity()
     # pygame.event.get() has already drained the queue. Discarding here makes
     # blocked Enter/clicks impossible to replay after the transition unlocks.
     events = _discard_blocked_gameplay_events(game_state, events)
@@ -219,6 +239,8 @@ def handle_events(game_state, screen, events=None):
         # B closes the overlay, and every other gameplay input remains blocked
         # while it is visible. ESC is intercepted by DialogueSubsystem first.
         if backlog_was_open or backlog_manager.is_showing_backlog():
+            if getattr(game_state.get("text_renderer"), "skip_mode", False):
+                game_state["text_renderer"].toggle_skip_mode()
             continue
             
         elif event.type == pygame.MOUSEMOTION:
@@ -250,7 +272,9 @@ def handle_events(game_state, screen, events=None):
                     auto_mode = game_state['text_renderer'].toggle_auto_mode()
                     print(f"自動モード: {'ON' if auto_mode else 'OFF'}")
                     
-            elif event.key == pygame.K_SPACE and game_state['show_text'] and not getattr(event, "repeat", False):
+            elif (event.key == pygame.K_SPACE and game_state['show_text']
+                  and not game_state['choice_renderer'].is_choice_showing()
+                  and not getattr(event, "repeat", False)):
                 # バックログが開いている時は無効化
                 if not game_state['backlog_manager'].is_showing_backlog():
                     skip_mode = game_state['text_renderer'].toggle_skip_mode()
@@ -315,6 +339,11 @@ def handle_enter_key(game_state):
     # 選択肢が表示中の時はEnterキーを無効にする
     if game_state['choice_renderer'].is_choice_showing():
         print("[ENTER] 選択肢表示中のため無効（マウスクリックで選択してください）")
+        return
+
+    renderer = game_state.get("text_renderer")
+    if getattr(renderer, "skip_mode", False):
+        renderer.toggle_skip_mode()
         return
 
     # A character transition owns the current step, including page
@@ -434,7 +463,8 @@ def draw_input_blocked_notice(game_state, surface):
     if text_renderer and hasattr(text_renderer, "fonts"):
         font = text_renderer.fonts.get("default") or text_renderer.fonts.get("text")
     if not font:
-        font = pygame.font.SysFont("Arial", 20)
+        from core.ui.classic import system_pixel_font
+        font = system_pixel_font(20)
     label = font.render("INPUT BLOCKED", True, (255, 0, 0))
     x = surface.get_width() - label.get_width() - 8
     y = 8
@@ -484,6 +514,7 @@ def _update_ir_active_anims(game_state):
     else:
         game_state["ir_anim_pending"] = False
         game_state["ir_anim_end_time"] = None
+        game_state["ir_fast_forward_active"] = False
 
 def _ir_has_blocking_anims(game_state):
     active_anims = game_state.get("ir_active_anims") or []
@@ -500,6 +531,11 @@ def _ir_fast_forward_animations(game_state, duration_ms):
     duration_ms = max(int(duration_ms), 0)
     if DEBUG:
         print(f"[IR] fast-forward start duration_ms={duration_ms}")
+    active_anims = game_state.get("ir_active_anims") or []
+    if active_anims:
+        remaining = max(anim.get("end_time", now) - now for anim in active_anims)
+        if remaining <= duration_ms:
+            return
     game_state["ir_fast_forward_until"] = now + duration_ms
     game_state["ir_fast_forward_active"] = True
 
@@ -509,11 +545,11 @@ def _ir_fast_forward_animations(game_state, duration_ms):
         elapsed = max(0, now - start_time)
         if elapsed >= duration:
             return now, 0
-        progress = elapsed / duration
-        remaining = duration - elapsed
-        new_duration = min(duration_ms, remaining)
-        new_start = now - int(progress * new_duration)
-        return new_start, int(new_duration)
+        if duration - elapsed <= duration_ms:
+            return start_time, duration
+        # Preserve current progress while limiting only the remaining time.
+        new_duration = round(duration_ms * duration / (duration - elapsed))
+        return now + duration_ms - new_duration, new_duration
 
     character_anim = game_state.get("character_anim", {})
     for anim in list(character_anim.values()):
@@ -574,7 +610,7 @@ def _ir_fast_forward_animations(game_state, duration_ms):
 
     active_anims = game_state.get("ir_active_anims") or []
     for anim in active_anims:
-        anim["end_time"] = now + duration_ms
+        anim["end_time"] = min(anim["end_time"], now + duration_ms)
     game_state["ir_anim_pending"] = bool(active_anims)
     game_state["ir_anim_end_time"] = (now + duration_ms) if active_anims else None
 
@@ -618,19 +654,19 @@ def update_game(game_state):
         game_state['notification_manager'].update()
 
     if game_state.get("use_ir"):
-        text_renderer = game_state.get("text_renderer")
-        if text_renderer and text_renderer.skip_mode:
-            if game_state.get("ir_anim_pending"):
-                if is_input_blocked(game_state):
-                    if DEBUG:
-                        print("[IR] skip blocked while input is blocked")
-                elif not game_state.get("ir_fast_forward_active"):
-                    _ir_fast_forward_animations(game_state, 300)
+        renderer = game_state["text_renderer"]
         _update_ir_active_anims(game_state)
-        if game_state.get("ir_waiting_for_anim") and is_ir_idle(game_state):
+        paused = (game_state["choice_renderer"].is_choice_showing()
+                  or game_state["backlog_manager"].is_showing_backlog())
+        if (renderer.skip_mode and not paused and game_state.get("ir_anim_pending")
+                and not is_input_blocked(game_state) and not game_state.get("ir_fast_forward_active")):
+            _ir_fast_forward_animations(game_state, 300)
+        if not paused and game_state.get("ir_waiting_for_anim") and is_ir_idle(game_state):
             game_state["ir_waiting_for_anim"] = False
-            advance_to_next_dialogue(game_state)
-
+            if not advance_to_next_dialogue(game_state):
+                game_state["ks_finished"] = True
+                renderer.skip_mode = renderer.auto_mode = False
+            return
 
     # 自動進行の処理（選択肢表示中は無効化）
     if (game_state['text_renderer'].is_ready_for_auto_advance() and

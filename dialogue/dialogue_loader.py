@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from core.services.bgm_manager import BGMManager
 from core.config import *
 from tools.event_editor_part_templates import CharaPartTemplateStore
-from .ir_model import MONOLOGUE_SPEAKERS, STANDALONE_STEP_MARKER, make_action, make_step, make_text
+from .ir_model import line_presentation, STANDALONE_STEP_MARKER, make_action, make_step, make_text
 
 # aiofilesの条件付きインポート
 try:
@@ -18,16 +18,6 @@ except ImportError:
     AIOFILES_AVAILABLE = False
     if os.environ.get('DIALOGUE_DEBUG'):
         print("aiofiles not available - using ThreadPoolExecutor fallback")
-
-def _presentation(line, speaker, opening_narration=False):
-    """Line overrides do not change the speaker or inherit into the next line."""
-    suffix = line.rsplit("」", 1)[-1]
-    if "[dialogue]" in suffix:
-        return {"monologue": False}
-    if "[monologue]" in suffix or opening_narration or speaker in MONOLOGUE_SPEAKERS:
-        return {"monologue": True}
-    return {}
-
 
 class DialogueLoader:
     def __init__(self, debug=False, chara_template_path=None, *, story_flags_path=None):
@@ -252,6 +242,8 @@ class DialogueLoader:
         return self._parse_ks_content(content)
 
     def _parse_ks_content(self, content):
+        self.source_text = content  # keep preview line mapping in sync with the parsed file
+        self.dialogue_lines = []  # zero-based source lines, one per parsed utterance
         dialogue_data = []
         current_bg = None  # 初期背景はなし
         current_char = None
@@ -1045,9 +1037,11 @@ class DialogueLoader:
                                     'bgm_loop': current_bgm_loop,
                                     'scroll_continue': scroll_continue,
                                     'force_female': force_female,
-                                    **_presentation(line, current_speaker, opening_narration),
+                                    **line_presentation(line, current_speaker, opening_narration),
                                     'line_count': line_count
                                 })
+
+                                self.dialogue_lines.append(line_num - 1)
 
                                 # [scroll-stop]タグがある場合はスクロール停止コマンドを追加
                                 if has_scroll_stop:

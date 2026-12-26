@@ -1,7 +1,7 @@
 ﻿import pygame
 import os
 from core.config import *
-from core.path_utils import get_font_path, get_project_root
+from core.path_utils import game_font_path, get_project_root
 
 class TitleScreen:
     """タイトル画面クラス"""
@@ -20,7 +20,7 @@ class TitleScreen:
         # フォント設定（仮想画面基準のピクセル値を使用）
         self.title_font_size = TITLE_FONT_SIZE
         try:
-            font_path = get_font_path("MPLUSRounded1c-Regular.ttf")
+            font_path = game_font_path()
             if os.path.exists(font_path):
                 self.title_font = pygame.font.Font(font_path, self.title_font_size)
                 if self.debug:

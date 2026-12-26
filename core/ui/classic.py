@@ -1,11 +1,8 @@
 """Draw pixel-aligned text and focus indicators at the game resolution."""
 
-import os
-from pathlib import Path
-
 import pygame
 
-from core.path_utils import get_font_path
+from core.path_utils import game_font_path
 
 
 CLASSIC_SIZE = (640, 480)
@@ -16,9 +13,7 @@ ENTER_KEYS = (pygame.K_RETURN, pygame.K_KP_ENTER)
 
 
 def system_pixel_font(size):
-    system_font = Path(os.environ.get("SystemRoot", r"C:\Windows"), "Fonts", "msgothic.ttc")
-    path = system_font if system_font.is_file() else get_font_path("MPLUS1p-Medium.ttf")
-    return pygame.font.Font(str(path), size)
+    return pygame.font.Font(game_font_path(), size)
 
 
 class ClassicCanvas:
@@ -35,12 +30,15 @@ class ClassicCanvas:
         )
 
     def scaled_surface(self):
-        size = self.screen.get_size()
-        if size == CLASSIC_SIZE:
-            return self.surface
+        return self.scale_for_stage(self.surface, self.screen.get_size())
+
+    @staticmethod
+    def scale_for_stage(surface, size):
+        if size == surface.get_size():
+            return surface
         # Sample from the far edges on upscale so the presenter's downscale
         # to 640×480 recovers each original pixel, including thin glyph strokes.
-        inverted = pygame.transform.flip(self.surface, True, True)
+        inverted = pygame.transform.flip(surface, True, True)
         scaled = pygame.transform.scale(inverted, size)
         return pygame.transform.flip(scaled, True, True)
 
@@ -49,7 +47,7 @@ class ClassicCanvas:
 
     def text(self, text, pos, *, size=16, color=PAPER, center=False, max_width=None):
         if size not in self._fonts:
-            self._fonts[size] = pygame.font.Font(get_font_path("MPLUS1p-Medium.ttf"), size)
+            self._fonts[size] = system_pixel_font(size)
         font = self._fonts[size]
         if max_width is not None and font.size(text)[0] > max_width:
             while len(text) > 1 and font.size(text + "…")[0] > max_width:

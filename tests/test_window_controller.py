@@ -72,7 +72,7 @@ def test_present_virtual_screen_letterboxes_content(monkeypatch):
     virtual = pygame.Surface((100, 100))
     virtual.fill((255, 0, 0))
     controller = WindowController(window, virtual)
-    controller.pointer_image = None
+    controller.cursor = None
     monkeypatch.setattr(config, "WINDOW_CONTENT_WIDTH", 100)
     monkeypatch.setattr(config, "WINDOW_CONTENT_HEIGHT", 100)
     monkeypatch.setattr(config, "WINDOW_OFFSET_X", 50)
@@ -84,15 +84,12 @@ def test_present_virtual_screen_letterboxes_content(monkeypatch):
     assert window.get_at((50, 50))[:3] == (255, 0, 0)
 
 
-def test_pointer_scales_but_keeps_hotspot_on_real_mouse_position(monkeypatch):
+def test_pointer_keeps_native_size_and_hotspot_on_mouse(monkeypatch):
     window = pygame.Surface((800, 600))
     virtual = pygame.Surface((100, 100))
     controller = WindowController(window, virtual)
-    pointer = pygame.Surface((10, 20), pygame.SRCALPHA)
-    pointer.fill((0, 255, 0, 255))
-    controller.pointer_image = pointer
-    controller.POINTER_HOTSPOT = (2, 4)
-    controller._scaled_pointer_key = None
+    pointer = controller.cursor.point
+    monkeypatch.setattr(pygame.mouse, "get_pressed", lambda: (False, False, False))
 
     monkeypatch.setattr(config, "WINDOW_CONTENT_WIDTH", 720)
     monkeypatch.setattr(config, "WINDOW_CONTENT_HEIGHT", 540)
@@ -102,20 +99,141 @@ def test_pointer_scales_but_keeps_hotspot_on_real_mouse_position(monkeypatch):
 
     controller.present_virtual_screen()
 
-    assert controller._scaled_pointer.get_size() == (5, 10)
-    assert window.get_at((99, 98))[:3] == (0, 255, 0)
-    assert window.get_at((98, 98))[:3] == (0, 0, 0)
+    assert pointer.get_size() == (24, 24)
+    assert pointer.get_at((1, 1)).a == 255
+    assert window.get_at((100, 100)) == pointer.get_at((1, 1))
+
+
+def test_all_game_cursors_are_inside_composite_before_viewport_scale(monkeypatch):
+    from core.runtime.composite import Composite
+
+    pygame.display.init()
+    window = pygame.display.set_mode((1300, 980))
+    monkeypatch.setattr(config, "COMPOSITE_LEVEL", 3)
+    monkeypatch.setattr(WindowsWindow, "from_display", lambda: None)
+    stage = pygame.Surface((640, 480))
+    stage.fill((41, 79, 132))
+    controller = WindowController(window, stage, pixel_size=(640, 480))
+    monkeypatch.setattr(pygame.mouse, "get_pos", lambda: (411, 211))
+    monkeypatch.setattr(pygame.mouse, "get_pressed", lambda: (False, False, False))
+    monkeypatch.setattr(pygame.mouse, "set_cursor", mock.Mock(side_effect=AssertionError))
+    ticks = 1000
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: ticks)
+
+    def check(sprite, hotspot):
+        controller.present_virtual_screen()
+        expected = stage.copy()
+        expected.blit(sprite, (200 - hotspot, 100 - hotspot))
+        Composite(3).apply(expected)
+        assert pygame.image.tobytes(controller._pixel_frame, "RGB") == pygame.image.tobytes(expected, "RGB")
+        assert pygame.image.tobytes(window.subsurface((10, 10, 1280, 960)), "RGB") == pygame.image.tobytes(
+            pygame.transform.scale(expected, (1280, 960)), "RGB"
+        )
+
+    check(controller.cursor.point, 1)
+    controller.cursor.press_until = ticks + 100
+    check(controller.cursor.press, 1)
+    controller.set_pointer_blocked(True)
+    check(controller.cursor.blocked, 11)
+    with controller.loading_pointer():
+        check(controller.cursor.frames[0].data[1], 11)
+        ticks += 1600
+        check(controller.cursor.frames[16].data[1], 11)
+    check(controller.cursor.blocked, 11)
+    controller.set_pointer_blocked(False)
+    check(controller.cursor.point, 1)
+
+
+def test_loading_overrides_resize_even_while_crossing_the_frame(monkeypatch):
+    pygame.display.init()
+    window = pygame.display.set_mode(GameWindowFrame.outer_size((640, 480)))
+    monkeypatch.setattr(WindowsWindow, "from_display", lambda: mock.Mock())
+    controller = WindowController(window, pygame.Surface((640, 480)), pixel_size=(640, 480))
+    position = (0, 200)
+    monkeypatch.setattr(pygame.mouse, "get_pos", lambda: position)
+    visible, cursor = mock.Mock(), mock.Mock()
+    monkeypatch.setattr(pygame.mouse, "set_visible", visible)
+    monkeypatch.setattr(pygame.mouse, "set_cursor", cursor)
+    controller.present_virtual_screen()
+    cursor.assert_called_once_with(pygame.SYSTEM_CURSOR_SIZEWE)
+    cursor.reset_mock()
+    visible.reset_mock()
+    with controller.loading_pointer():
+        for position in [(0, 200), (200, 200), (330, 1), (647, 508), (647, 200)]:
+            controller.present_virtual_screen()
+            assert any(pygame.image.tobytes(controller._pixel_frame, "RGB"))
+        cursor.assert_not_called()
+        visible.assert_called_once_with(False)
+    controller.present_virtual_screen()
+    cursor.assert_called_once_with(pygame.SYSTEM_CURSOR_SIZEWE)
+    visible.assert_called_with(True)
+
+
+def test_loading_without_pixel_frame_uses_native_pointer_and_restores_on_error(monkeypatch):
+    window = pygame.Surface((720, 540))
+    controller = WindowController(window, window)
+    ticks = 1000
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: ticks)
+    monkeypatch.setattr("core.runtime.window_controller.show_windows_hourglass", lambda: False)
+    monkeypatch.setattr(config, "WINDOW_CONTENT_WIDTH", 720)
+    monkeypatch.setattr(config, "WINDOW_CONTENT_HEIGHT", 540)
+    saved = pygame.cursors.Cursor(pygame.SYSTEM_CURSOR_ARROW)
+    cursor = mock.Mock()
+    visible = mock.Mock()
+    monkeypatch.setattr(pygame.mouse, "get_cursor", lambda: saved)
+    monkeypatch.setattr(pygame.mouse, "get_visible", lambda: False)
+    monkeypatch.setattr(pygame.mouse, "set_cursor", cursor)
+    monkeypatch.setattr(pygame.mouse, "set_visible", visible)
+    monkeypatch.setattr(pygame.mouse, "get_pos", mock.Mock(side_effect=AssertionError))
+    try:
+        with controller.loading_pointer():
+            controller._draw_pointer()
+            active = cursor.call_args.args[0]
+            assert active.type == "color"
+            assert active.data[0] == (11, 11)
+            assert active.data[1].get_size() == (24, 24)
+            assert active is controller.cursor.frames[0]
+            ticks += 100
+            controller._draw_pointer()
+            assert cursor.call_args.args[0] is controller.cursor.frames[1]
+            ticks += 1900
+            controller._draw_pointer()
+            assert cursor.call_args.args[0] is active
+            visible.assert_called_once_with(True)
+            raise RuntimeError("aborted")
+    except RuntimeError as exc:
+        assert str(exc) == "aborted"
+    assert not controller._native_pointer
+    cursor.assert_called_with(saved)
+    visible.assert_called_with(False)
+
+
+def test_blocked_pointer_overrides_hand_and_rejects_click_feedback(monkeypatch):
+    window = pygame.Surface((100, 100))
+    controller = WindowController(window, window)
+    cursor = controller.cursor
+    monkeypatch.setattr(pygame.mixer, "get_init", lambda: None)
+    monkeypatch.setattr(pygame.mouse, "get_pressed", lambda: (False, False, False))
+    ticks = 1000
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: ticks)
+    event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(50, 50))
+    monkeypatch.setattr(pygame.event, "get", lambda: [event])
+    controller.set_pointer_blocked(True)
+    controller.gather_normalized_events()
+    assert cursor.current(controller.pointer_blocked) == (cursor.blocked, (11, 11))
+    controller.set_pointer_blocked(False)
+    assert cursor.current(False) == (cursor.point, (1, 1))
+    controller.gather_normalized_events()
+    assert cursor.current(False) == (cursor.press, (1, 1))
+    ticks += 101
+    assert cursor.current(False) == (cursor.point, (1, 1))
 
 
 def test_pointer_fades_out_after_mouse_stops(monkeypatch):
     window = pygame.Surface((200, 200))
     virtual = pygame.Surface((100, 100))
     controller = WindowController(window, virtual)
-    pointer = pygame.Surface((10, 10), pygame.SRCALPHA)
-    pointer.fill((0, 255, 0, 255))
-    controller.pointer_image = pointer
-    controller.POINTER_HOTSPOT = (0, 0)
-    controller._scaled_pointer_key = None
+    monkeypatch.setattr(pygame.mouse, "get_pressed", lambda: (False, False, False))
     controller._pointer_last_position = (100, 100)
     controller._pointer_last_activity_ms = 1_000
 
@@ -127,7 +245,7 @@ def test_pointer_fades_out_after_mouse_stops(monkeypatch):
 
     monkeypatch.setattr(pygame.time, "get_ticks", lambda: 1_900)
     controller._draw_pointer()
-    assert controller._scaled_pointer.get_alpha() in (127, 128)
+    assert controller.cursor.point.get_alpha() in (127, 128)
 
     window.fill((0, 0, 0))
     monkeypatch.setattr(pygame.time, "get_ticks", lambda: 2_100)
@@ -220,9 +338,7 @@ def test_game_pointer_and_scene_stay_inside_the_frame(monkeypatch):
     virtual.fill((255, 0, 255))
     controller = WindowController(window, virtual, pixel_size=(640, 480))
     client = controller._frame.client_rect(window.get_rect())
-    controller.pointer_image = pygame.Surface((96, 96), pygame.SRCALPHA)
-    controller.pointer_image.fill((0, 255, 0))
-    controller.POINTER_HOTSPOT = (48, 48)
+    controller.cursor.point.fill((0, 255, 0))
     monkeypatch.setattr(pygame.mouse, "get_pos", lambda: (client.x + 1, client.y + 1))
     monkeypatch.setattr(pygame.time, "get_ticks", lambda: 1_000)
 

@@ -4,6 +4,7 @@ import os
 
 import pygame
 
+from core.runtime.game_cursor import show_windows_hourglass
 from core.runtime.native_window import WindowsWindow
 from core.ui.classic import CLASSIC_SIZE, system_pixel_font
 
@@ -41,6 +42,7 @@ class StartupSplash:
         # importing the game runtime. Pump the native paint events as well.
         self._render(self.BOOTING)
         pygame.event.pump()
+        show_windows_hourglass()
         self._load_artwork(artwork_path)
         self._render(self.BOOTING)
         pygame.event.pump()
@@ -117,6 +119,8 @@ class StartupSplash:
         """Paint an actual loading stage and consume any premature clicks."""
         if self._quit_requested(self._events()):
             return False
+        if message != self.READY:
+            show_windows_hourglass()
         self._render(message)
         return True
 

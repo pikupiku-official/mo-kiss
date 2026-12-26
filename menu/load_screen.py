@@ -9,8 +9,9 @@ import pygame
 from core.runtime.subsystem_base import SubsystemBase
 from core.services.save_manager import get_save_manager
 from core.services.time_manager import to_zenkaku
-from dialogue.choice_renderer import ChoiceRenderer
-from menu.dialogue_choice_list import DialogueChoiceList, draw_dialogue_text_centered
+from core.config import CHOICE_HIGHLIGHT_COLOR
+from core.ui.pixel_text import LINE_HEIGHT, NAME_SIZE
+from menu.dialogue_choice_list import DialogueChoiceList, MenuCanvas
 
 
 class SaveSlotScreen(SubsystemBase):
@@ -39,7 +40,7 @@ class SaveSlotScreen(SubsystemBase):
         self.save_callback = save_callback
         self.load_callback = load_callback
         self.access_error = access_error
-        self.renderer = ChoiceRenderer(screen)
+        self.canvas = MenuCanvas(screen)
         self.slots = []
         self.choice_list = None
         self.confirm_choices = None
@@ -76,13 +77,7 @@ class SaveSlotScreen(SubsystemBase):
             enabled.append(self.mode == "save" or exists)
 
         self.choice_list = DialogueChoiceList(
-            self.screen,
-            labels,
-            center_x=int(self.screen.get_width() * 0.31),
-            center_y=int(self.screen.get_height() * 0.52),
-            row_spacing=66,
-            enabled=enabled,
-            renderer=self.renderer,
+            self.canvas, labels, left=34, width=323, enabled=enabled,
         )
         if preferred_index is not None and 0 <= preferred_index < len(self.slots):
             if enabled[preferred_index]:
@@ -90,12 +85,7 @@ class SaveSlotScreen(SubsystemBase):
         elif self.mode == "save":
             self.choice_list.selected_index = first_empty if first_empty is not None else 0
         self.confirm_choices = DialogueChoiceList(
-            self.screen,
-            ("はい", "いいえ"),
-            center_x=int(self.screen.get_width() * 0.72),
-            center_y=int(self.screen.get_height() * 0.75),
-            row_spacing=72,
-            renderer=self.renderer,
+            self.canvas, ("はい", "いいえ"), center=(320, 285),
         )
         self.confirm_choices.selected_index = 1
         if not any(enabled):
@@ -201,23 +191,15 @@ class SaveSlotScreen(SubsystemBase):
         pass
 
     def render(self):
-        self.screen.fill((0, 0, 0))
-        title = "セーブ" if self.mode == "save" else "ロード"
-        draw_dialogue_text_centered(
-            self.screen, self.renderer, title, int(self.screen.get_height() * 0.08)
-        )
+        self.canvas.surface.fill("black")
+        self.canvas.centered("セーブ" if self.mode == "save" else "ロード", 45)
         self.choice_list.render()
         self._render_selected_details()
         if self.message:
-            draw_dialogue_text_centered(
-                self.screen,
-                self.renderer,
-                self.message,
-                int(self.screen.get_height() * 0.94),
-                color=self.renderer.highlight_color,
-            )
+            self.canvas.centered(self.message, 435, color=CHOICE_HIGHLIGHT_COLOR, size=NAME_SIZE)
         if self.pending_overwrite_index is not None:
             self._render_overwrite_confirmation()
+        self.canvas.present()
 
     def _render_selected_details(self):
         selected = self.choice_list.selected_index
@@ -225,16 +207,16 @@ class SaveSlotScreen(SubsystemBase):
             return
         slot = self.slots[selected]
         preview_rect = self._preview_rect()
-        pygame.draw.rect(self.screen, (18, 18, 26), preview_rect)
-        pygame.draw.rect(self.screen, (180, 180, 220), preview_rect, 2)
+        self.canvas.surface.fill((18, 18, 26), preview_rect)
+        pygame.draw.rect(self.canvas.surface, (160, 160, 160), preview_rect.inflate(2, 2), 1)
         thumbnail_path = os.path.join(
             self.save_manager.save_dir, slot["slot_name"], "thumbnail.png"
         )
         if slot["exists"] and os.path.exists(thumbnail_path):
             try:
                 thumbnail = pygame.image.load(thumbnail_path).convert()
-                thumbnail = pygame.transform.smoothscale(thumbnail, preview_rect.size)
-                self.screen.blit(thumbnail, preview_rect.topleft)
+                thumbnail = pygame.transform.scale(thumbnail, preview_rect.size)
+                self.canvas.surface.blit(thumbnail, preview_rect.topleft)
             except pygame.error:
                 pass
         metadata = slot["metadata"]
@@ -245,46 +227,21 @@ class SaveSlotScreen(SubsystemBase):
         ]
         if not any(detail_lines[1:]):
             detail_lines.append(metadata.get("game_time", ""))
-        y = preview_rect.bottom + 54
-        for detail in (line for line in detail_lines if line):
-            self._draw_detail_centered(detail, preview_rect.centerx, y)
-            y += 58
+        y = preview_rect.bottom + LINE_HEIGHT
+        for detail in filter(None, detail_lines):
+            self.canvas.centered(detail, y, x=preview_rect.centerx,
+                                 size=NAME_SIZE, width=preview_rect.width)
+            y += LINE_HEIGHT
 
     def _preview_rect(self):
-        preview_width = int(self.screen.get_width() * 0.34) // 4 * 4
-        preview_height = preview_width * 3 // 4
-        return pygame.Rect(
-            int(self.screen.get_width() * 0.61),
-            int(self.screen.get_height() * 0.18),
-            preview_width,
-            preview_height,
-        )
-
-    def _draw_detail_centered(self, text, center_x, center_y):
-        surface = self.renderer._render_choice_with_grid_system(
-            text, self.renderer.normal_color
-        )
-        bounds = DialogueChoiceList._visible_bounds(surface)
-        self.screen.blit(
-            surface,
-            (
-                center_x - bounds.width // 2 - bounds.x,
-                center_y - bounds.height // 2 - bounds.y,
-            ),
-        )
+        return pygame.Rect(376, 94, 240, 180)
 
     def _render_overwrite_confirmation(self):
-        panel = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        panel = pygame.Surface(self.canvas.surface.get_size(), pygame.SRCALPHA)
         panel.fill((0, 0, 0, 190))
-        self.screen.blit(panel, (0, 0))
-        slot_number = self.pending_overwrite_index + 1
-        display_slot_number = to_zenkaku(f"{slot_number:02d}")
-        draw_dialogue_text_centered(
-            self.screen,
-            self.renderer,
-            f"スロット{display_slot_number}に上書きしますか？",
-            int(self.screen.get_height() * 0.60),
-        )
+        self.canvas.surface.blit(panel, (0, 0))
+        number = to_zenkaku(f"{self.pending_overwrite_index + 1:02d}")
+        self.canvas.centered(f"スロット{number}に上書きしますか？", 195)
         self.confirm_choices.render()
 
 

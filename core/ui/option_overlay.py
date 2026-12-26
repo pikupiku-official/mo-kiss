@@ -70,16 +70,8 @@ class OptionOverlay:
         self._bg_alpha = 160  # 半透明
 
     def _init_font(self):
-        import os
-        try:
-            from core.path_utils import get_project_root
-            font_path = os.path.join(get_project_root(), "fonts", "MPLUSRounded1c-Regular.ttf")
-            if os.path.exists(font_path):
-                self._font = pygame.font.Font(font_path, 36)
-                return
-        except Exception:
-            pass
-        self._font = pygame.font.SysFont("msgothic", 36)
+        from core.ui.classic import system_pixel_font
+        self._font = system_pixel_font(36)
 
     # ─── イベント処理 ────────────────────────
 
@@ -218,11 +210,8 @@ class SettingsFaderOverlay:
 
     @staticmethod
     def _load_font(source_size):
-        path = os.path.join(get_project_root(), "fonts", "MPLUS1p-Medium.ttf")
-        try:
-            return pygame.font.Font(path, source_size)
-        except Exception:
-            return pygame.font.SysFont("msgothic", source_size)
+        from core.ui.classic import system_pixel_font
+        return system_pixel_font(source_size)
 
     @property
     def is_opening(self):
