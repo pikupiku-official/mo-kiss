@@ -37,6 +37,7 @@ class DialogueSubsystem(SubsystemBase):
         """
         super().__init__(screen)
         self.virtual_screen = virtual_screen
+        self.portrait_frame = None
         self.event_file = event_file
         self.story_flags_path = story_flags_path
         self._pending_resume_bgm = None
@@ -518,9 +519,22 @@ class DialogueSubsystem(SubsystemBase):
         # Haze is a BG veil: keep characters, rain and UI crisp above it.
         draw_haze(gs)
         draw_cg(gs)
-        draw_characters(gs)
-        draw_movie(gs)
+        from core.ui.classic import CLASSIC_SIZE
+        self.portrait_frame = None
+        if gs.get("active_characters"):
+            background = pygame.transform.scale(self.virtual_screen, CLASSIC_SIZE)
+        layer = draw_characters(gs, high_resolution=True)
+        movie = draw_movie(gs)
         draw_fade_overlay(gs)
+        if layer is not None:
+            # The UI mask must exclude scene effects. Otherwise even a 1/255
+            # fade marks the entire picture as UI and hides the 960p pose.
+            before_ui = pygame.transform.scale(self.virtual_screen, CLASSIC_SIZE)
+            fade = gs.get("fade_state") or {}
+            veil = None
+            if fade.get("active") and fade.get("alpha", 0) > 0:
+                veil = (tuple(fade["color"]), fade["alpha"])
+            self.portrait_frame = (layer, background, before_ui, movie, veil)
 
         from dialogue.render_monitor import trace_event, surface_summary
         trace_event(
@@ -546,6 +560,10 @@ class DialogueSubsystem(SubsystemBase):
         # バックログはゲーム画面内の最上位レイヤー。
         if 'backlog_manager' in gs:
             gs['backlog_manager'].render()
+
+        if self.screen is self.virtual_screen:
+            # The main presenter already owns this surface and its placement.
+            return
 
         # 仮想画面をフルスクリーンにスケーリングして転送
         # on_enter()でOFFSET_X=0にリセットしているが、スクリーンへの

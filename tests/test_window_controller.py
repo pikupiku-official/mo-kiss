@@ -51,12 +51,16 @@ def test_virtual_to_window_rect_uses_current_letterbox_metrics(monkeypatch):
 def test_gather_events_consumes_f11_and_toggles_once(monkeypatch):
     controller = WindowController(pygame.Surface((100, 100)), pygame.Surface((100, 100)))
     controller.toggle_fullscreen = mock.Mock()
+    monkeypatch.setattr("core.services.settings_manager.get_settings_manager", mock.Mock())
     ordinary_event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_a)
     monkeypatch.setattr(
         pygame.event,
         "get",
         lambda: [
             pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11, repeat=False),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11, repeat=True),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11),
+            pygame.event.Event(pygame.KEYUP, key=pygame.K_F11),
             ordinary_event,
         ],
     )
@@ -109,7 +113,6 @@ def test_all_game_cursors_are_inside_composite_before_viewport_scale(monkeypatch
 
     pygame.display.init()
     window = pygame.display.set_mode((1300, 980))
-    monkeypatch.setattr(config, "COMPOSITE_LEVEL", 3)
     monkeypatch.setattr(WindowsWindow, "from_display", lambda: None)
     stage = pygame.Surface((640, 480))
     stage.fill((41, 79, 132))
@@ -144,7 +147,7 @@ def test_all_game_cursors_are_inside_composite_before_viewport_scale(monkeypatch
     check(controller.cursor.point, 1)
 
 
-def test_loading_overrides_resize_even_while_crossing_the_frame(monkeypatch):
+def test_loading_hourglass_only_inside_game(monkeypatch):
     pygame.display.init()
     window = pygame.display.set_mode(GameWindowFrame.outer_size((640, 480)))
     monkeypatch.setattr(WindowsWindow, "from_display", lambda: mock.Mock())
@@ -155,17 +158,22 @@ def test_loading_overrides_resize_even_while_crossing_the_frame(monkeypatch):
     monkeypatch.setattr(pygame.mouse, "set_visible", visible)
     monkeypatch.setattr(pygame.mouse, "set_cursor", cursor)
     controller.present_virtual_screen()
-    cursor.assert_called_once_with(pygame.SYSTEM_CURSOR_SIZEWE)
+    cursor.assert_called_once_with(pygame.SYSTEM_CURSOR_ARROW)
     cursor.reset_mock()
     visible.reset_mock()
     with controller.loading_pointer():
-        for position in [(0, 200), (200, 200), (330, 1), (647, 508), (647, 200)]:
+        for position, expected in [((0, 200), pygame.SYSTEM_CURSOR_ARROW),
+                                   ((200, 200), None),
+                                   ((330, 10), pygame.SYSTEM_CURSOR_ARROW),
+                                   ((647, 508), pygame.SYSTEM_CURSOR_ARROW),
+                                   ((647, 200), pygame.SYSTEM_CURSOR_ARROW)]:
             controller.present_virtual_screen()
-            assert any(pygame.image.tobytes(controller._pixel_frame, "RGB"))
-        cursor.assert_not_called()
-        visible.assert_called_once_with(False)
+            assert any(pygame.image.tobytes(controller._pixel_frame, "RGB")) == (expected is None)
+            visible.assert_called_with(expected is not None)
+            if expected is not None:
+                cursor.assert_called_with(expected)
     controller.present_virtual_screen()
-    cursor.assert_called_once_with(pygame.SYSTEM_CURSOR_SIZEWE)
+    cursor.assert_called_with(pygame.SYSTEM_CURSOR_ARROW)
     visible.assert_called_with(True)
 
 
@@ -253,7 +261,7 @@ def test_pointer_fades_out_after_mouse_stops(monkeypatch):
     assert window.get_at((100, 100))[:3] == (0, 0, 0)
 
 
-def test_frameless_game_window_keeps_integer_viewport_on_native_resize(monkeypatch):
+def test_fixed_frame_keeps_480p_and_ignores_edge_drags(monkeypatch):
     native = mock.Mock()
     monkeypatch.setattr(WindowsWindow, "from_display", lambda: native)
 
@@ -265,18 +273,18 @@ def test_frameless_game_window_keeps_integer_viewport_on_native_resize(monkeypat
     assert config.WINDOW_CONTENT_WIDTH == 640
     assert config.WINDOW_OFFSET_Y > 0
 
-    resized = pygame.Surface(GameWindowFrame.outer_size((1280, 960)))
-    monkeypatch.setattr(pygame.display, "get_surface", lambda: resized)
-    pygame.event.post(pygame.event.Event(pygame.WINDOWSIZECHANGED))
+    pygame.event.clear()
+    for kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+        pygame.event.post(pygame.event.Event(kind, pos=(1, 60), button=1))
     controller.gather_normalized_events()
-    controller.present_virtual_screen()
-
-    assert (config.WINDOW_CONTENT_WIDTH, config.WINDOW_CONTENT_HEIGHT) == (1280, 960)
+    assert controller._frame.drag is None
+    native.move.assert_not_called()
+    assert (config.WINDOW_CONTENT_WIDTH, config.WINDOW_CONTENT_HEIGHT) == (640, 480)
     frame = controller._frame
     buttons = frame._buttons(controller.window_surface.get_rect())
     minimize, maximize, close = buttons.values()
     assert minimize.right == maximize.left
-    assert close.left - maximize.right == 3
+    assert close.left - maximize.right == frame.gap
 
     gap = (maximize.right + 1, close.centery)
     for event_type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
@@ -351,21 +359,161 @@ def test_game_pointer_and_scene_stay_inside_the_frame(monkeypatch):
     assert window.get_at((client.right, client.bottom - 1))[:3] == WHITE
 
 
-def test_maximized_button_draws_two_overlapping_windows():
+def test_caption_tracks_windows_dpi_without_resampling_the_scene(monkeypatch):
     pygame.font.init()
+    metrics = (96, 22)
+    monkeypatch.setattr("core.runtime.window_frame.caption_metrics", lambda: metrics)
+    frame = GameWindowFrame(mock.Mock(), "モーキス", Path("missing-title.png"),
+                            enter_fullscreen=mock.Mock())
+    for metrics in ((96, 22), (120, 28), (144, 33), (192, 44)):
+        frame.refresh_metrics()
+        bounds = pygame.Rect((0, 0), frame.outer_size((640, 480)))
+        assert frame.client_rect(bounds).size == (640, 480)
+        for button in frame._buttons(bounds).values():
+            assert button.size == (metrics[1], metrics[1])
+            assert frame._caption_rect(bounds).contains(button)
+
+
+def test_client_updates_do_not_repaint_desktop(monkeypatch):
+    pygame.display.init()
     native = mock.Mock()
-    native.bounds.return_value = pygame.Rect(0, 0, 648, 509)
-    frame = GameWindowFrame(native, "モーキス", (640, 480), Path("missing-title.png"))
-    surface = pygame.Surface((16, 16))
-    rect = surface.get_rect()
-    x, y = rect.center
+    monkeypatch.setattr(WindowsWindow, "from_display", lambda: native)
+    window = pygame.display.set_mode(GameWindowFrame.outer_size((640, 480)))
+    game = pygame.Surface((1440, 1080))
+    ctrl = WindowController(window, game, pixel_size=(640, 480))
+    ctrl.cursor = None
+    frame = ctrl._frame
+    frame.render = mock.Mock(wraps=frame.render)
+    ctrl.present_virtual_screen()
+    header = window.subsurface(frame._caption_rect(window.get_rect()))
+    original = pygame.image.tobytes(header, "RGB")
+    for color in ("red", "black", "blue"):
+        game.fill(color)
+        ctrl.present_virtual_screen()
+        assert ctrl.update_rect == frame.client_rect(window.get_rect())
+        assert pygame.image.tobytes(header, "RGB") == original
+    frame.render.assert_called_once()
+    frame.pressed = "close"
+    ctrl.present_virtual_screen()
+    assert ctrl.update_rect is None and frame.render.call_count == 2
 
-    frame._button(surface, "maximize", rect, disabled=False)
-    assert surface.get_at((x - 5, y - 2))[:3] == FRAME_FACE
 
-    frame._toggle_maximized()
-    frame._button(surface, "maximize", rect, disabled=False)
-    assert surface.get_at((x + 4, y - 4))[:3] == OUTLINE
-    assert surface.get_at((x - 5, y - 2))[:3] == OUTLINE
-    assert surface.get_at((x - 4, y - 1))[:3] == OUTLINE
-    assert surface.get_at((x - 2, y + 1))[:3] == FRAME_FACE
+def test_load_services_caption_without_replaying_game_clicks(monkeypatch):
+    import pytest
+    from main import GameApplication, _LoadingClosed
+    from core.ui.loading_screen import loading_progress, refresh_loading_window
+
+    pygame.init()
+    window = pygame.display.set_mode(GameWindowFrame.outer_size((640, 480)))
+    native = mock.Mock()
+    native.bounds.return_value = window.get_rect()
+    native.monitor_bounds.return_value = pygame.Rect(0, 0, 1920, 1080)
+    monkeypatch.setattr("core.services.settings_manager.get_settings_manager", mock.Mock())
+    monkeypatch.setattr(WindowsWindow, "from_display", lambda: native)
+    app = GameApplication.__new__(GameApplication)
+    app.running = True
+    stage = pygame.Surface((1440, 1080))
+    ctrl = app.window_controller = WindowController(window, stage, pixel_size=(640, 480))
+    buttons = ctrl._frame._buttons(window.get_rect())
+
+    def click(pos):
+        for kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
+            pygame.event.post(pygame.event.Event(kind, pos=pos, button=1))
+        refresh_loading_window()
+
+    pygame.event.clear()
+    with pytest.raises(_LoadingClosed), ctrl.loading_pointer(), loading_progress(
+            screen=stage, present=ctrl.present_virtual_screen, service_window=app._service_loading_window):
+        click((120, 200))
+        assert not pygame.event.peek(pygame.MOUSEBUTTONDOWN)
+        click(buttons["minimize"].center)
+        native.minimize.assert_called_once()
+        click(buttons["maximize"].center)
+        native.move.assert_called_with(native.monitor_bounds.return_value)
+        assert ctrl.is_fullscreen
+        native.monitor_bounds.assert_called_with(work_area=False)
+        pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_F11))
+        refresh_loading_window()
+        assert not ctrl.is_fullscreen
+        native.move.assert_called_with(window.get_rect())
+        native.pointer.side_effect = [(10, 15), (50, 35)]
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(100, 12), button=1))
+        pygame.event.post(pygame.event.Event(pygame.MOUSEMOTION, pos=(140, 32), buttons=(1, 0, 0)))
+        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONUP, pos=(140, 32), button=1))
+        refresh_loading_window()
+        native.move.assert_called_with(window.get_rect().move(40, 20))
+        click(buttons["close"].center)
+    assert not app.running and ctrl._loading_start is None
+
+
+def test_debug_hud_reports_presented_character_resolution(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from core.ui.debug_hud import DebugHud
+    from dialogue.character_images import CharacterLayer, cv2
+
+    if cv2 is None:
+        pytest.skip("OpenCV renderer")
+    pygame.display.init()
+    window = pygame.display.set_mode((1280, 960))
+    monkeypatch.setattr(WindowsWindow, "from_display", lambda: None)
+    screen = pygame.Surface((1440, 1080))
+    ctrl = WindowController(window, screen, pixel_size=(640, 480))
+    ctrl.cursor = None
+    app = SimpleNamespace(window_controller=ctrl, current_subsystem=SimpleNamespace(
+        game_state={"active_characters": ["actor"]}))
+    hud = DebugHud()
+    ctrl.present_virtual_screen()
+    assert hud.lines_for(app)[0].startswith("PORTRAIT  480p")
+    layer = CharacterLayer()
+    layer.stage.fill("white", (140, 180, 450, 400))
+    background = pygame.transform.scale(screen, (640, 480))
+    layer.present(screen, high_resolution=True)
+    ctrl.present_virtual_screen((layer, background, pygame.transform.scale(screen, (640, 480))))
+    assert hud.lines_for(app)[0] == "PORTRAIT  960p   VIEW  960p"
+
+
+def test_fullscreen_fits_four_by_three_on_a_laptop_and_desktop():
+    ctrl = WindowController(pygame.Surface((640, 480)), pygame.Surface((1440, 1080)),
+                            pixel_size=(640, 480))
+    ctrl.is_fullscreen = True
+    for display, size, x in [((1366, 768), (1024, 768), 171),
+                             ((1920, 1080), (1440, 1080), 240)]:
+        ctrl._set_window_metrics(*display)
+        assert (config.WINDOW_CONTENT_WIDTH, config.WINDOW_CONTENT_HEIGHT) == size
+        assert (config.WINDOW_OFFSET_X, config.WINDOW_OFFSET_Y) == (x, 0)
+        assert config.window_to_virtual_pos((x, 0)) == (0, 0)
+
+
+def test_compact_caption_keeps_clicks_in_desktop_area(monkeypatch):
+    from core.runtime.native_window import _caption_height
+
+    assert _caption_height(96, 22, 24) == 14
+    assert _caption_height(96, 22, 15.6) == 22
+    assert _caption_height(120, 28, 14) == 28
+    assert _caption_height(144, 33, 27) == 21
+    pygame.font.init()
+    monkeypatch.setattr("core.runtime.window_frame.caption_metrics", lambda: (96, 14))
+    frame = GameWindowFrame(mock.Mock(), "モーキス", Path("missing.png"), enter_fullscreen=mock.Mock())
+    bounds = pygame.Rect((0, 0), frame.outer_size((640, 480)))
+    assert bounds.size == (648, 506)
+    assert frame.client_rect(bounds).size == (640, 480)
+    buttons = frame._buttons(bounds)
+    for name, rect in buttons.items():
+        assert rect.size == (16, 14)
+        assert frame._hit(bounds, (rect.centerx, 1)) == name
+        assert frame._hit(bounds, (rect.centerx, 21)) == name
+        assert frame._hit(bounds, (rect.centerx, 22)) is None
+    assert frame._hit(bounds, (buttons["close"].left - 1, 9)) is None
+
+
+def test_window_signal_changes_only_with_display_mode():
+    ctrl = WindowController(pygame.Surface((640, 480)), pygame.Surface((1440, 1080)),
+                            pixel_size=(640, 480))
+    assert ctrl._composite.level == 4
+    ctrl.is_fullscreen = True
+    ctrl._set_window_metrics(1920, 1080)
+    assert ctrl._composite.level == 3
+    ctrl.is_fullscreen = False
+    ctrl._set_window_metrics(640, 480)
+    assert ctrl._composite.level == 4

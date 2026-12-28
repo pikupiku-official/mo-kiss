@@ -4,6 +4,7 @@
 画面ライフサイクル、ゲーム進行、OPTION、ウィンドウ処理は専用クラスへ委譲します。
 """
 
+from contextlib import contextmanager
 import warnings
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ from pathlib import Path
 warnings.filterwarnings("ignore")
 os.environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
 os.environ['SDL_IME_SHOW_UI'] = '1'
+if __name__ == "__main__":
+    os.environ["SDL_WINDOWS_DPI_AWARENESS"] = "permonitorv2"
+    os.environ["SDL_WINDOWS_DPI_SCALING"] = "0"
 
 import sys
 sys.path.append(os.path.dirname(__file__))
@@ -56,11 +60,17 @@ from core.flow.session_flow import SessionFlow
 from core.ui.option_subsystem import OptionSubsystem
 from core.services.save_manager import get_save_manager
 from core.services.settings_manager import get_settings_manager
-from core.ui.loading_screen import event_loading_label, loading_progress, report_loading_progress
+from core.ui.loading_screen import (
+    event_loading_label, loading_progress, report_loading_progress, resume_loading_label,
+)
 from core.flow.scene_manager import SceneManager
 from core.runtime.window_controller import WindowController
 from core.runtime.window_frame import GameWindowFrame
 from core.runtime.game_loop import GameLoop
+
+
+class _LoadingClosed(Exception):
+    """The user closed the window during a cancellable scene load."""
 
 
 class GameApplication:
@@ -82,6 +92,7 @@ class GameApplication:
         self.option_subsystem = None
         self.slot_screen = None
         self._option_snapshot = None
+        self._paused_hud = None
         self._option_notice = ""
         self._option_notice_until_ms = 0
 
@@ -211,12 +222,23 @@ class GameApplication:
             self.session_flow = flow
         return flow
 
+    def _service_loading_window(self, *, cancellable=True):
+        controller = self.window_controller
+        events = controller.gather_normalized_events(loading=True)
+        self.window_surface = controller.window_surface
+        # A caption action may have posted QUIT while draining this batch.
+        if any(event.type == pygame.QUIT for event in events) or pygame.event.get(pygame.QUIT):
+            self.running = False
+            if cancellable:
+                raise _LoadingClosed()
+
     def _gather_normalized_events(self):
         """WindowControllerへの互換委譲（派生アプリが拡張している）。"""
         if getattr(self, "window_controller", None) is None:
             self.window_controller = WindowController(
                 self.window_surface,
                 self.virtual_screen,
+                pixel_size=CLASSIC_SIZE,
             )
         events = self.window_controller.gather_normalized_events()
         self.window_surface = self.window_controller.window_surface
@@ -235,6 +257,7 @@ class GameApplication:
             self.window_controller = WindowController(
                 self.window_surface,
                 self.virtual_screen,
+                pixel_size=CLASSIC_SIZE,
             )
         advance_blocked = getattr(self.current_subsystem, "advance_blocked", None)
         self.window_controller.set_pointer_blocked(
@@ -243,9 +266,15 @@ class GameApplication:
             and not self.slot_screen
             and advance_blocked()
         )
-        presented = self.window_controller.present_virtual_screen()
+        # Keep the latest scene until the next render, including window
+        # invalidations that present the same frame a second time.
+        portrait = getattr(self.current_subsystem, "portrait_frame", None)
+        if portrait and not self.slot_screen and not self.option_subsystem:
+            presented = self.window_controller.present_virtual_screen(portrait)
+        else:
+            presented = self.window_controller.present_virtual_screen()
         self.window_surface = self.window_controller.window_surface
-        return presented
+        return self.window_controller.update_rect if presented and self.window_controller.update_rect else presented
 
     def initialize(self):
         """アプリケーションの初期化"""
@@ -278,8 +307,8 @@ class GameApplication:
             self.current_mode = "title"
             self.current_subsystem.on_enter()
             self.current_subsystem.render()
-            if self._present_virtual_screen():
-                pygame.display.flip()
+            from core.runtime.window_controller import finish_present
+            finish_present(self._present_virtual_screen())
             print("✅ アプリケーション初期化完了")
             return True
             
@@ -293,10 +322,10 @@ class GameApplication:
         elif pygame.display.get_driver() == "windows":
             self.window_surface = init_game(
                 GameWindowFrame.outer_size(pixel_size), "モーキス",
-                window_flags=pygame.RESIZABLE | pygame.NOFRAME,
+                window_flags=pygame.NOFRAME,
             )
         else:
-            self.window_surface = init_game(pixel_size, "モーキス")
+            self.window_surface = init_game(pixel_size, "モーキス", window_flags=0)
         if self._startup_splash is not None:
             self._startup_splash.center_window()
         self.window_controller = WindowController(self.window_surface, self.virtual_screen, pixel_size=pixel_size)
@@ -306,8 +335,15 @@ class GameApplication:
         """OPTIONモーダルSubsystemを表示（BGM継続）。"""
         if self.option_subsystem is None:
             game_state = getattr(self.current_subsystem, "game_state", None)
+            renderer = (game_state or {}).get("text_renderer")
+            page = getattr(renderer, "win95", None)
+            self._paused_hud = getattr(page, "hud", None)
+            if self._paused_hud is not None:
+                self._paused_hud.pause()
+            skin_samples = []
             if game_state is not None:
                 game_state["hide_advance_indicator"] = True
+                game_state["_pause_skin_samples"] = skin_samples
             try:
                 if self.current_subsystem:
                     self.current_subsystem.render()
@@ -315,11 +351,21 @@ class GameApplication:
             finally:
                 if game_state is not None:
                     game_state.pop("hide_advance_indicator", None)
+                    game_state.pop("_pause_skin_samples", None)
             disabled_actions = []
             if not self._can_manage_slots():
                 disabled_actions.extend(("save", "load"))
+            excerpt = page.visible_excerpt(renderer.displayed_chars) if page and game_state.get("show_text", True) else ""
+            portrait = getattr(self.current_subsystem, "portrait_frame", None)
             self.option_subsystem = OptionSubsystem.image_option(
                 self.screen, fullscreen_callback=self._set_fullscreen, disabled_actions=disabled_actions,
+                snapshot=self._option_snapshot,
+                characters=portrait[0].output if portrait else None,
+                skin_samples=skin_samples,
+                dialogue=game_state if self.current_mode == "dialogue" else None,
+                font_sample=excerpt,
+                present=self._present_virtual_screen,
+                day_state=self.day_flow.state if self._can_manage_slots() else None,
             )
             print("[OPTION] オーバーレイ表示")
 
@@ -328,6 +374,7 @@ class GameApplication:
         if self.option_subsystem is None:
             self.option_subsystem = OptionSubsystem.settings(
                 self.screen,
+                present=self._present_virtual_screen,
                 fullscreen_callback=self._set_fullscreen,
             )
             print("[SETTINGS] フェーダー設定表示")
@@ -339,6 +386,9 @@ class GameApplication:
 
     def hide_option(self):
         """OPTIONオーバーレイを閉じる"""
+        if getattr(self, "_paused_hud", None) is not None:
+            self._paused_hud.resume()
+            self._paused_hud = None
         self.option_subsystem = None
         self.slot_screen = None
         self._option_snapshot = None
@@ -360,14 +410,38 @@ class GameApplication:
     def _can_manage_slots(self):
         return self.day_flow.state is not None and self.current_mode in {"day_schedule", "dialogue"}
 
+    @contextmanager
+    def _slot_feedback(self, message=None):
+        controller = getattr(self, "window_controller", None)
+        if controller is None:
+            yield
+            return
+        with controller.loading_pointer():
+            if message is not None:
+                # Finish the atomic slot transaction before honouring Close.
+                with loading_progress(
+                    message, self.virtual_screen, present=self._present_virtual_screen,
+                    initial_percent=None, service_window=lambda: self._service_loading_window(cancellable=False),
+                ):
+                    yield
+            else:
+                with loading_progress(
+                    resume_loading_label, self.virtual_screen, present=self._present_virtual_screen,
+                    service_window=self._service_loading_window,
+                ):
+                    yield
+
     def _save_manual_slot(self, slot_name: str) -> bool:
-        return self._get_session_flow().save_manual_slot(
-            slot_name,
-            thumbnail_surface=self._option_snapshot,
-        )
+        with self._slot_feedback("セーブ中・・・"):
+            return self._get_session_flow().save_manual_slot(
+                slot_name,
+                thumbnail_surface=self._option_snapshot,
+            )
 
     def _load_manual_slot(self, slot_name: str) -> bool:
-        return self._get_session_flow().load_manual_slot(slot_name)
+        with self._slot_feedback("セーブデータを読み込み中・・・"):
+            loaded = self._get_session_flow().load_manual_slot(slot_name)
+        return loaded and self.running
 
     def _handle_slot_result(self, result: str):
         if result == "cancel_slot":
@@ -384,9 +458,7 @@ class GameApplication:
             self._option_notice_until_ms = pygame.time.get_ticks() + 1800
             return
         if result.startswith("load_complete:"):
-            self.slot_screen = None
-            self.option_subsystem = None
-            self._option_snapshot = None
+            self.hide_option()
             self._get_game_flow().resume_loaded_game()
 
     def _render_option_notice(self):
@@ -472,7 +544,11 @@ class GameApplication:
 
     def resume_loaded_state(self):
         """Compatibility delegate for restoring a loaded semantic snapshot."""
-        self._get_session_flow().resume_loaded_state()
+        try:
+            with self._slot_feedback():
+                self._get_session_flow().resume_loaded_state()
+        except _LoadingClosed:
+            return
     
     def start_dialogue(self, request: StartDialogue):
         """Load the next script in the confirmed order."""
@@ -496,6 +572,7 @@ class GameApplication:
                     self.window_controller.loading_pointer(),
                     loading_progress(
                         event_loading_label, self.virtual_screen, present=self._present_virtual_screen,
+                        service_window=self._service_loading_window,
                         initial_percent=scene.preload_percent if pending else 0,
                     ) as progress,
                 ):
@@ -511,6 +588,8 @@ class GameApplication:
             else:
                 dialogue = self._create_dialogue(event_file)
             self.switch_to(dialogue, 'dialogue')
+        except _LoadingClosed:
+            return
         except Exception as e:
             print(f'❌ 会話モード初期化エラー: {e}')
             self.switch_to_menu()

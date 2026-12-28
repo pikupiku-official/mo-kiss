@@ -12,6 +12,7 @@ import argparse
 import json
 import copy
 import traceback
+from functools import lru_cache
 
 # tools/ の親ディレクトリ（プロジェクトルート）を sys.path に追加
 # こうしないと `from core.config import *` 等が tools/ を基準に探してしまい失敗する
@@ -24,6 +25,7 @@ from dialogue.ir_builder import build_ir_from_normalized, dump_ir_json, get_ir_d
 from dialogue.dialogue_loader import DialogueLoader
 from dialogue.text_renderer import TextRenderer, configure_story_text
 from core.ui.classic import CLASSIC_SIZE
+from core.runtime.composite import Composite
 from tools.event_editor_steps import preview_indices
 from dialogue.choice_renderer import ChoiceRenderer
 from dialogue.character_manager import (
@@ -200,8 +202,14 @@ def _replay_text(game_state, step, *, target=False):
                 renderer.skip_text()
 
 
+@lru_cache(maxsize=1)
+def _preview_composite():
+    return Composite()
+
+
 def scale_preview_frame(screen, size):
     frame = pygame.transform.scale(screen, CLASSIC_SIZE)
+    _preview_composite().apply(frame)
     return frame if tuple(size) == CLASSIC_SIZE else pygame.transform.scale(frame, size)
 
 
@@ -511,9 +519,9 @@ def preview_step_image(
         notification_manager.render()
         draw_input_blocked_notice(game_state, virtual_screen)
 
-        output_surface = virtual_screen
-        if output_size:
-            output_surface = scale_preview_frame(virtual_screen, tuple(map(int, output_size)))
+        output_surface = scale_preview_frame(
+            virtual_screen, tuple(map(int, output_size)) if output_size else virtual_screen.get_size()
+        )
         pygame.image.save(output_surface, out_path)
         return True
 

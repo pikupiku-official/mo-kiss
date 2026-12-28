@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F501i HYPER ｜ 携帯ポーズ画面 コマ送り</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;background:#141618;color:#ebecec;display:grid;place-items:center;font:14px "Yu Gothic UI",Meiryo,sans-serif}
+main{width:min(920px,96vw);margin:12px auto}
+header,nav,footer{display:flex;gap:8px;align-items:center;justify-content:space-between}
+header{padding:10px 0 16px}
+b{letter-spacing:.13em;font-size:17px}
+a{color:#b8dab3;text-underline-offset:4px}
+section{display:grid;grid-template-columns:minmax(0,640px) 1fr;gap:16px}
+#shot{display:block;width:100%;height:auto;aspect-ratio:4/3;image-rendering:pixelated;background:#090b0e}
+aside{background:#212427;border:1px solid #35393f;padding:14px;display:flex;flex-direction:column;justify-content:space-between;gap:10px}
+#rows{display:grid;gap:8px}
+small,span{color:#b3bfbc;font-size:12px}
+button{font:inherit;color:inherit;padding:7px 12px;cursor:pointer;background:#33383b;border:1px solid #454a4d;border-radius:4px}
+button:hover{background:#40474b}
+button[aria-pressed=true]{color:#c6edbe;border-color:#b8dab3;background:#304239}
+.row{display:grid;grid-template-columns:32px 1fr 1fr;gap:5px;align-items:center}
+.open{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+.open button{padding:8px 0}
+#links{display:flex;justify-content:space-between;min-height:20px;font-size:13px}
+nav{padding:12px 0}
+#number{font:14px Consolas,monospace;color:#b8dab3}
+#film{display:grid;grid-template-columns:repeat(15,1fr);gap:3px}
+#film button{border-radius:2px;padding:1px}
+#film img{width:100%;display:block}
+footer{margin-top:14px;flex-wrap:wrap}
+@media(max-width:830px){main{width:min(96vw,640px)}section{grid-template-columns:1fr}#film{grid-template-columns:repeat(5,1fr)}}
+</style>
+<main>
+<header><b>F501i HYPER</b><span>640 × 480　/　RCA 4</span><a href="menu.html">操作デモを開く</a></header>
+<section>
+<img id="shot" alt="選択したコマ">
+<aside>
+  <small>取り出し・収納</small><div class="open" id="open"></div>
+  <small>キー操作</small><div id="rows"></div>
+  <div id="links"><a id="png">表示中のPNG</a><a id="source">生成元画像</a></div>
+  <small>背景と同じ加工を100%適用。携帯は3Dモデル、液晶はプログラム描画。生成元画像は手の切り出し前です。</small>
+</aside>
+</section>
+<nav><button id="prev">◀ 前へ</button><strong id="label"></strong><span id="number"></span><button id="next">次へ ▶</button></nav>
+<div id="film"></div>
+<footer><span>← → でコマ送り　1枚目はアンテナのみ</span><a href="motion.gif">開閉GIF</a><a href="menu.mp4">操作動画</a><a href="originals.zip">元画像14枚＋生成指示</a></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id)
+const poses=[],controls=[]
+let at=4
+function pick(i){
+  at=(i+poses.length)%poses.length
+  const {name,label}=poses[at]
+  $("shot").src=$("png").href="stills/"+name+".png"
+  $("source").hidden=at===0
+  if(at!==0)$("source").href="originals/"+name+".png"
+  $("label").textContent=label
+  $("number").textContent=String(at+1).padStart(2,"0")+" / 15"
+  controls.forEach(([b,k])=>b.setAttribute("aria-pressed",String(k===at)))
+}
+function add(parent,name,caption,label){
+  const i=poses.length
+  poses.push({name,label})
+  for(const holder of [parent,$("film")]){
+    const b=document.createElement("button")
+    b.setAttribute("aria-label",label)
+    if(holder===parent)b.textContent=caption
+    else{
+      const img=new Image()
+      img.alt=""
+      img.src="stills/"+name+".png"
+      b.append(img)
+    }
+    holder.append(b)
+    b.onclick=()=>pick(i)
+    controls.push([b,i])
+  }
+}
+;["アンテナ","引き上げ","手首を返す","行き過ぎ","構え"].forEach((label,i)=>add($("open"),i===4?"idle":"rise"+(i+1),String(i+1),label))
+for(const [key,text] of Object.entries({up:"上",down:"下",left:"左",right:"右",ok:"決定"})){
+  const div=document.createElement("div")
+  div.className="row"
+  div.append(text)
+  $("rows").append(div)
+  add(div,key+"-lift","運ぶ",text+"へ移動")
+  add(div,key,"押す",text+"を押す")
+}
+$("prev").onclick=()=>pick(at-1)
+$("next").onclick=()=>pick(at+1)
+window.onkeydown=e=>{
+  if(e.key==="ArrowLeft")pick(at-1)
+  else if(e.key==="ArrowRight")pick(at+1)
+  else return
+  e.preventDefault()
+}
+pick(4)
+</script></html>

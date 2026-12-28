@@ -19,6 +19,9 @@ from dialogue.win95_dialogue import display_char
 
 @pytest.fixture
 def renderer(monkeypatch, tmp_path):
+    from core.services import settings_manager
+    manager = settings_manager.SettingsManager(str(tmp_path / "settings.json"))
+    monkeypatch.setattr(settings_manager, "_settings_manager", manager)
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
     monkeypatch.setenv("SDL_AUDIODRIVER", "dummy")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -59,6 +62,55 @@ def test_skip_reveals_each_page_immediately_and_never_catches_up(renderer, monke
     assert renderer.is_ready_for_auto_advance()
     renderer.toggle_skip_mode()
     assert not renderer.is_ready_for_auto_advance()
+
+
+def test_auto_waits_and_stops_before_trailing_commands(renderer, monkeypatch, tmp_path):
+    from dialogue import game_manager
+    from dialogue.controller2 import update_game
+
+    monkeypatch.setattr(game_manager, "IR_DUMP_JSON", False)
+    script = tmp_path / "test.ks"
+    script.write_text("//ナレ//\n「最初」\n「次」\n[scroll-stop]\n「改頁」\n"
+                      "//純一//\n「おはよう」\n「またね」\n[scroll-stop]", encoding="utf-8")
+    dialogue = DialogueSubsystem(pg.display.get_surface(), renderer.screen, str(script),
+                                 story_flags_path=str(tmp_path / "flags.json"))
+    gs = dialogue.game_state
+    r = gs["text_renderer"]
+    try:
+        dialogue.on_enter()
+        now = 1000
+        monkeypatch.setattr(pg.time, "get_ticks", lambda: now)
+        r.toggle_auto_mode()
+        for current, delay in [("最初", 800), ("次", 1800), ("改頁", 1200), ("おはよう", 600)]:
+            r.skip_text()
+            update_game(gs)
+            now += delay - 1
+            update_game(gs)
+            assert r.current_text == current
+            now += 1
+            update_game(gs)
+        assert r.current_text == "またね"
+        r.skip_text()
+        update_game(gs)
+        now += 60000
+        update_game(gs)
+        assert not r.auto_mode and not gs.get("ks_finished")
+        assert r._can_show_advance_indicator(gs)
+        handle_enter_key(gs)
+        assert gs["ks_finished"]
+    finally:
+        dialogue.cleanup()
+
+
+def test_auto_stops_only_on_last_page(renderer):
+    from dialogue.controller2 import _auto_delay_ms
+    renderer.set_dialogue("あ" * 600, monologue=True)
+    gs = dict(text_renderer=renderer, ir_data={"steps": [{}]}, ir_step_index=0)
+    renderer.skip_text()
+    assert _auto_delay_ms(gs) == 1800
+    assert renderer.advance_text_page()
+    renderer.skip_text()
+    assert _auto_delay_ms(gs) is None
 
 
 def test_explicit_mode_and_speaker_defaults(renderer):
@@ -225,10 +277,9 @@ def test_matches_approved_binary_ink_and_screen_tone(renderer):
                 assert value == screen.get_at((0, 0)).r
 
 
-def test_font_change_only_redraws_speech_body(renderer, tmp_path, monkeypatch):
-    from core.services import settings_manager
-    manager = settings_manager.SettingsManager(str(tmp_path / "settings.json"))
-    monkeypatch.setattr(settings_manager, "_settings_manager", manager)
+def test_font_change_redraws_visible_body(renderer):
+    from core.services.settings_manager import get_settings_manager
+    manager = get_settings_manager()
     def frame(font):
         manager.set("dialogue_font", font, persist=False)
         renderer.screen.fill("white")
@@ -238,9 +289,53 @@ def test_font_change_only_redraws_speech_body(renderer, tmp_path, monkeypatch):
         renderer.set_dialogue("家族で古畑任三郎観ててね、夜更かししちゃったの。", speaker)
         renderer.skip_text()
         a, b = frame("Ayu"), frame("Kappa")
-        assert pg.image.tobytes(a.subsurface((0, 0, 640, 382)), "RGB") == pg.image.tobytes(
-            b.subsurface((0, 0, 640, 382)), "RGB")
-        assert (pg.image.tobytes(a, "RGB") != pg.image.tobytes(b, "RGB")) == (speaker == "桃子")
+        top = renderer.win95.body_top
+        assert pg.image.tobytes(a.subsurface((0, 0, 640, top)), "RGB") == pg.image.tobytes(
+            b.subsurface((0, 0, 640, top)), "RGB")
+        assert pg.image.tobytes(a, "RGB") != pg.image.tobytes(b, "RGB")
+
+
+def test_font_click_repaints_previous_and_partial_paragraphs(renderer, tmp_path, monkeypatch):
+    from core.ui.option_subsystem import OptionAction, OptionSubsystem
+    from dialogue import game_manager
+
+    monkeypatch.setattr(game_manager, "IR_DUMP_JSON", False)
+    script = tmp_path / "test.ks"
+    script.write_text("//ナレ//\n「最初の文章」\n「次の文章は途中まで」", encoding="utf-8")
+    stage = renderer.screen
+    dialogue = DialogueSubsystem(stage.copy(), stage, str(script),
+                                 story_flags_path=str(tmp_path / "flags.json"))
+    gs = dialogue.game_state
+    r = gs["text_renderer"]
+    r.date_display_enabled = False
+
+    def rows():
+        dialogue.render()
+        frame = pg.transform.scale(stage, (640, 480))
+        return [pg.image.tobytes(frame.subsurface((40, y, 100, 23)), "RGB")
+                for y in (35, r.win95.body_top)]
+
+    try:
+        dialogue.on_enter()
+        r.skip_text()
+        assert advance_dialogue_ir(gs)
+        r.displayed_chars = 4
+        assert r.win95.visible_excerpt(r.displayed_chars) == "次の文章"
+        before = rows()
+        assert r.win95.history == [("最初の文章", 0, False)]
+        options = OptionSubsystem.settings(stage)
+        options.overlay._opened_at_ms -= 1000
+        options.handle_events([pg.event.Event(kind, button=1, pos=(776, 1030))
+                               for kind in (pg.MOUSEBUTTONDOWN, pg.MOUSEBUTTONUP)])
+        options.render_overlay()
+        options.handle_events([pg.event.Event(pg.KEYDOWN, key=pg.K_ESCAPE)])
+        options.overlay._closing_started_at_ms -= 1000
+        assert options.handle_events([]) == OptionAction.RESUME
+        after = rows()
+        assert r.displayed_chars == 4 and r.current_text == "次の文章は途中まで"
+        assert all(a != b for a, b in zip(before, after))
+    finally:
+        dialogue.cleanup()
 
 
 def test_speech_reserves_ruby_space_before_reveal(renderer):
@@ -376,6 +471,39 @@ def test_hud_clock_follows_revealed_characters_and_save(renderer):
     assert renderer._date_labels()[2] == "08:01"
 
 
+def test_news_freezes_through_phone_and_repeated_pauses(renderer, monkeypatch):
+    from dialogue.event_datetime import EventDateTime
+    from main import GameApplication
+
+    now = 0
+    monkeypatch.setattr(pg.time, "get_ticks", lambda: now)
+    renderer.date_display_enabled = True
+    renderer.set_event_datetime(EventDateTime(1999, 6, 7, "08:00"))
+    renderer.set_dialogue("テスト", "桃子")
+    renderer.skip_text()
+    hud = renderer.win95.hud
+    app = GameApplication()
+    app.screen = renderer.screen
+    app.current_mode = "dialogue"
+    app.current_subsystem = SimpleNamespace(
+        game_state={"text_renderer": renderer}, render=renderer.render,
+    )
+    renderer.render()
+    now = 7000
+    for expected in (210, 240):
+        app.show_option()
+        assert hud.offset == expected
+        now += 12345
+        renderer.render()
+        assert hud.offset == expected
+        app.hide_option()
+        renderer.render()
+        assert hud.offset == expected
+        now += 1000
+        renderer.render()
+        assert hud.offset == expected + 30
+
+
 def test_hud_activity_and_rca(renderer, monkeypatch):
     from core.runtime.composite import Composite
     from core.runtime.window_controller import WindowController
@@ -486,6 +614,18 @@ def test_hud_rim_and_blink_are_independent_of_news(renderer, monkeypatch):
     for i in range(32):
         frame(3000 + round(i * 1000 / 30))
         assert hud.offset == 90 + i
+
+    # Near a half-pixel boundary, the old rounding would step 2, 0, 2, 0.
+    for i in range(1, 61):
+        ticks = 5000 + round(i * 1000 / 30) + (19 if i % 2 else 14)
+        if i == 1:
+            frame(5014)
+        frame(ticks)
+        assert hud.offset == 150 + i
+        frame(ticks)
+        assert hud.offset == 150 + i
+    frame(8000)
+    assert hud.offset == 240
 
 
 @pytest.mark.parametrize("mode", ["auto_mode", "skip_mode"])

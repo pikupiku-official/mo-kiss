@@ -154,12 +154,14 @@ class SaveManager:
 
     def save_game(self, slot_name: str, thumbnail_surface=None, *, required_resume_version=None) -> bool:
         """現在のゲーム状態を指定スロット名に保存"""
+        from core.ui.loading_screen import refresh_loading_window
         try:
             slot_path = os.path.join(self.save_dir, slot_name)
             with tempfile.TemporaryDirectory(prefix=".mokiss-save-", dir=self.save_dir) as work:
                 prepared = os.path.join(work, "slot")
                 os.mkdir(prepared)
                 for filename in self.state_files:
+                    refresh_loading_window()
                     source = os.path.join(self.current_state_dir, filename)
                     if required_resume_version is not None or os.path.exists(source):
                         shutil.copy2(source, os.path.join(prepared, filename))
@@ -178,6 +180,7 @@ class SaveManager:
     
     def load_game(self, slot_name: str, *, required_resume_version=None) -> bool:
         """指定スロット名からゲーム状態を読み込み"""
+        from core.ui.loading_screen import refresh_loading_window
         try:
             slot_path = os.path.join(self.save_dir, slot_name)
             
@@ -190,6 +193,7 @@ class SaveManager:
                     prepared = os.path.join(work, "state")
                     os.mkdir(prepared)
                     for filename in self.state_files:
+                        refresh_loading_window()
                         shutil.copy2(os.path.join(slot_path, filename), os.path.join(prepared, filename))
                     self._validate_schedule_files(prepared, required_resume_version)
                     self._merge_completed_event_defaults(prepared)

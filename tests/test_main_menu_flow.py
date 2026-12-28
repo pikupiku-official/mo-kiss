@@ -282,7 +282,7 @@ class ReusableLoadScreenTests(unittest.TestCase):
                     [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)]
                 )
             )
-        with patch("pygame.time.get_ticks", return_value=1760):
+        with patch("pygame.time.get_ticks", return_value=2220):
             self.assertEqual(settings.handle_events([]), OptionAction.RESUME)
 
 

@@ -4,7 +4,7 @@
 
 Mokiss Gothic と Mokiss Kappa は BIZ UDGothic Regular を基に、次のビットマップを追加して改名した派生フォント。SIL Open Font License 1.1 で配布する。原著作権表示とライセンス全文は [MokissGothic-OFL.txt](MokissGothic-OFL.txt) を参照。
 
-- 会話本文と会話履歴の20pxは設定で切替可能。初期値はAyu。Kappaを選ぶと2番目の書体に収録したJFドットKappa20（狩野宏樹氏・永尾制一氏）を使用する。
+- 設定の「本文書体」で会話・独白・履歴の表示済み本文も切り替わる。初期値は「ゴシック」（Ayu、独白18px、会話・履歴20px）。「明朝風」（Kappa）を選ぶと独白を含め2番目の書体に収録したJFドットKappa20（狩野宏樹氏・永尾制一氏）を使用する。
 - 標準書体の18・20px は自家製フォント工房の JFドットAyuゴシック（After X-TT Project）
 - 12・14・16px は同工房の JFドット東雲ゴシック（The Electronic Font Open Laboratory）
 - 上記のサイズにない字形とその他のサイズは BIZ UDGothic の輪郭を使用する。描画環境によって埋め込みビットマップが使われない場合もある。

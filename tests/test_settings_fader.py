@@ -1,4 +1,6 @@
 ﻿import json
+from datetime import date
+from core.flow.day_flow import DayState
 import os
 import tempfile
 import unittest
@@ -47,6 +49,7 @@ class SettingsFaderOverlayTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
+        self.day = DayState(date(1999, 6, 6), ())
         self.manager = SettingsManager(os.path.join(directory.name, "settings.json"))
         patcher = mock.patch("core.ui.option_overlay.get_settings_manager", return_value=self.manager)
         patcher.start()
@@ -64,18 +67,41 @@ class SettingsFaderOverlayTests(unittest.TestCase):
             path = os.path.join(directory, "settings.json")
             manager = SettingsManager(path)
             with mock.patch("core.ui.option_overlay.get_settings_manager", return_value=manager):
-                subsystem = OptionSubsystem.settings(pygame.Surface((1440, 1080)))
+                present = mock.Mock(return_value=False)
+                subsystem = OptionSubsystem.settings(pygame.Surface((1440, 1080)), present=present)
+                present.assert_called_once_with()
             subsystem.overlay._opened_at_ms = pygame.time.get_ticks() - 1000
             def click(x):
                 subsystem.handle_events([pygame.event.Event(
                     kind, button=1, pos=(round(x * 2.25), 1030))
                     for kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)])
                 return SettingsManager(path).get("dialogue_font")
+            def sample():
+                subsystem.render_overlay()
+                frame = pygame.transform.scale(subsystem.screen, (640, 480))
+                return pygame.image.tobytes(frame.subsurface((220, 145, 335, 36)), "RGB")
+
             self.assertEqual(manager.get("dialogue_font"), "Ayu")
+            hidden = sample()
+            subsystem.handle_events([pygame.event.Event(pygame.MOUSEMOTION, pos=(607, 1030))])
+            ayu = sample()
+            self.assertNotEqual(ayu, hidden)
+            subsystem.handle_events([pygame.event.Event(pygame.MOUSEMOTION, pos=(776, 1030))])
+            preview = sample()
+            self.assertEqual(manager.get("dialogue_font"), "Ayu")
+            subsystem.handle_events([pygame.event.Event(pygame.WINDOWLEAVE)])
+            self.assertTrue(sample() == hidden)
             self.assertEqual(click(345), "Kappa")
+            kappa = sample()
+            self.assertTrue(kappa == preview)
+            self.assertNotEqual(ayu, kappa)
             self.assertEqual(click(270), "Ayu")
+            self.assertTrue(sample() == ayu)
             self.assertEqual(click(345), "Kappa")
+            self.assertTrue(sample() == kappa)
             self.assertEqual(click(520), "Ayu")
+            self.assertTrue(sample() == hidden)
+            present.assert_called_once_with()
 
     @classmethod
     def setUpClass(cls):
@@ -133,7 +159,7 @@ class SettingsFaderOverlayTests(unittest.TestCase):
             ), mock.patch.object(pygame.time, "get_ticks", side_effect=lambda: now[0]):
                 overlay = SettingsFaderOverlay(pygame.Surface((1440, 1080)))
                 self.finish_intro(overlay)
-                now[0] = 480
+                now[0] = 600
 
                 self.assertTrue(overlay.begin_drag((199 * 2.25, 212 * 2.25)))
                 overlay.end_drag()
@@ -157,7 +183,7 @@ class SettingsFaderOverlayTests(unittest.TestCase):
                     fullscreen_callback=callback,
                 )
                 self.finish_intro(subsystem.overlay)
-                now[0] = 480
+                now[0] = 600
                 pos = (round(46 * 2.25), round(252 * 2.25))
                 click = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)
                 release = pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=pos)
@@ -176,7 +202,7 @@ class SettingsFaderOverlayTests(unittest.TestCase):
         screen = pygame.Surface((640, 480))
         self.manager.set("text_speed", 1.0)
         with mock.patch.object(pygame.time, "get_ticks", return_value=0) as clock:
-            subsystem = OptionSubsystem.settings(screen)
+            subsystem = OptionSubsystem.settings(screen, day_state=self.day)
             intro = subsystem.overlay._intro
             click = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(47, 252))
             def render_at(ms):
@@ -197,19 +223,19 @@ class SettingsFaderOverlayTests(unittest.TestCase):
                 self.assertTrue(on == render_at(start + 499))
                 self.assertTrue(on != render_at(start + 500))
                 self.assertTrue(on == render_at(start + 1000))
-                self.assertFalse(self.manager.get("mixer_intro_seen"))
+                self.assertFalse(self.day.mixer_intro_seen)
                 subsystem.handle_events([click])
                 if index < 2:
                     render_at(start + 1000)
                     self.assertEqual(intro.displayed_chars, 1)
                     self.assertTrue(subsystem.overlay.awaiting_intro)
             self.assertFalse(subsystem.overlay.awaiting_intro)
-            self.assertTrue(self.manager.get("mixer_intro_seen"))
+            self.assertTrue(self.day.mixer_intro_seen)
 
     def test_five_shots_wait_for_input_and_reverse(self):
         screen = pygame.Surface((640, 480))
         with mock.patch.object(pygame.time, "get_ticks", return_value=0) as clock:
-            subsystem = OptionSubsystem.settings(screen)
+            subsystem = OptionSubsystem.settings(screen, day_state=self.day)
             overlay = subsystem.overlay
             clock.return_value = 60000
             overlay.render_overlay()
@@ -217,34 +243,44 @@ class SettingsFaderOverlayTests(unittest.TestCase):
             self.assertEqual(overlay._frame_index(clock.return_value), 0)
             self.assertFalse(overlay.begin_drag((199, 212)))
             self.finish_intro(overlay)
-            for i in (1, 2, 3, 4):
+            for i, duration in enumerate((100, 60, 120, 160), start=1):
                 self.assertEqual(overlay._frame_index(clock.return_value), i)
-                clock.return_value += 120
+                clock.return_value += duration - 1
+                self.assertEqual(overlay._frame_index(clock.return_value), i)
+                clock.return_value += 1
             self.assertFalse(overlay.is_opening)
             overlay.start_close()
-            for i in (4, 3, 2, 1, 0):
+            for i, duration in zip((4, 3, 2, 1), (140, 100, 60, 180)):
                 self.assertEqual(overlay._frame_index(clock.return_value), i)
-                clock.return_value += 120
+                clock.return_value += duration - 1
+                self.assertEqual(overlay._frame_index(clock.return_value), i)
+                clock.return_value += 1
+            self.assertEqual(overlay._frame_index(clock.return_value), 0)
+            clock.return_value += 479
+            self.assertEqual(overlay._frame_index(clock.return_value), 0)
+            self.assertFalse(overlay.is_close_animation_finished())
+            clock.return_value += 1
             self.assertTrue(overlay.is_close_animation_finished())
 
     def test_intro_persists_only_after_advancing_and_repeat_still_waits(self):
         screen = pygame.Surface((640, 480))
-        first = OptionSubsystem.settings(screen)
+        first = OptionSubsystem.settings(screen, day_state=self.day)
         self.assertIn("ＢＸ－８００", first.overlay._intro.current_text)
         first.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)])
-        self.assertFalse(self.manager.get("mixer_intro_seen"))
-        first = OptionSubsystem.settings(screen)
+        self.assertTrue(first.overlay.is_close_animation_finished())
+        self.assertFalse(self.day.mixer_intro_seen)
+        first = OptionSubsystem.settings(screen, day_state=self.day)
         first.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(47, 252))])
         self.assertTrue(first.overlay.awaiting_intro)
         self.assertTrue(first.overlay._intro.is_text_complete)
-        self.assertFalse(self.manager.get("mixer_intro_seen"))
+        self.assertFalse(self.day.mixer_intro_seen)
         self.finish_intro(first.overlay)
         self.assertFalse(first.overlay.awaiting_intro)
         self.assertFalse(self.manager.get("fullscreen"))
         self.manager.reset()
         reloaded = SettingsManager(self.manager.settings_path)
         with mock.patch("core.ui.option_overlay.get_settings_manager", return_value=reloaded):
-            repeat = OptionSubsystem.settings(screen)
+            repeat = OptionSubsystem.settings(screen, day_state=self.day)
         self.assertEqual(repeat.overlay._intro.current_text, "設定するか・・・")
         with mock.patch.object(pygame.time, "get_ticks", return_value=60000):
             repeat.render_overlay()
@@ -256,6 +292,11 @@ class SettingsFaderOverlayTests(unittest.TestCase):
                 repeat.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)])
             self.assertFalse(repeat.overlay.awaiting_intro)
 
+    def test_menu_skips_narration(self):
+        menu = OptionSubsystem.settings(pygame.Surface((640, 480)))
+        self.assertFalse(menu.overlay.awaiting_intro)
+        menu.render_overlay()
+
     def test_sixth_phone_option_opens_fader_settings(self):
         now = [1_000]
         images = {
@@ -265,7 +306,9 @@ class SettingsFaderOverlayTests(unittest.TestCase):
         with mock.patch.object(
             OptionImageOverlay, "_load_images", return_value=images
         ), mock.patch.object(pygame.time, "get_ticks", side_effect=lambda: now[0]):
-            subsystem = OptionSubsystem.image_option(pygame.Surface((1440, 1080)))
+            present = mock.Mock(return_value=False)
+            subsystem = OptionSubsystem.image_option(pygame.Surface((1440, 1080)), day_state=self.day,
+                                                      present=present)
             subsystem.overlay.selected_number = 6
             phone = subsystem.overlay
             result = subsystem.handle_events(
@@ -273,11 +316,13 @@ class SettingsFaderOverlayTests(unittest.TestCase):
             )
 
             self.assertIsNone(result)
+            present.assert_called_once_with()
             self.assertIsInstance(subsystem.overlay, SettingsFaderOverlay)
+            self.assertTrue(subsystem.overlay.awaiting_intro)
             self.finish_intro(subsystem.overlay)
-            now[0] += 480
+            now[0] += 440
             subsystem.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)])
-            now[0] += 600
+            now[0] += 960
             self.assertIsNone(subsystem.handle_events([]))
             self.assertIs(subsystem.overlay, phone)
             self.assertEqual(phone.selected_number, 6)
@@ -291,9 +336,9 @@ class SettingsFaderOverlayTests(unittest.TestCase):
             with mock.patch.object(pygame.time, "get_ticks", return_value=0) as clock:
                 subsystem = OptionSubsystem.settings(pygame.Surface((640, 480)))
                 self.finish_intro(subsystem.overlay)
-                clock.return_value = 480
+                clock.return_value = 600
                 self.assertIsNone(subsystem.handle_events(events))
-                clock.return_value = 1080
+                clock.return_value = 1560
                 self.assertIs(subsystem.handle_events([]), OptionAction.RESUME)
 
     def test_grab_offset_and_focus_loss(self):

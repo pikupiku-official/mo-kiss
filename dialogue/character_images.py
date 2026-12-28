@@ -20,8 +20,9 @@ try:
 except (ImportError, OSError):
     cv2 = None
 
-from core.config import SCALE, VIRTUAL_HEIGHT
-from core.ui.loading_screen import report_loading_progress
+from core.config import SCALE, VIRTUAL_HEIGHT, VIRTUAL_WIDTH
+from core.ui.classic import CLASSIC_SIZE
+from core.ui.loading_screen import refresh_loading_window, report_loading_progress
 
 
 PARTS = ('brow', 'eye', 'mouth', 'cheek', 'effect', 'accessory')
@@ -70,8 +71,8 @@ def character_scale(geometry, zoom):
     return float(zoom) * (VIRTUAL_HEIGHT / geometry.get_height()) * SCALE
 
 
-def _filter_character(pixels):
-    """Low-pass a compact pose once before the 1440 -> 640 point sample."""
+def _filter_character(pixels, *, area_sampling=False):
+    """Suppress sampling shimmer once per cached pose, before presentation."""
     if pixels.get_bytesize() != 4 or pixels.get_masks()[3] != 0xff000000:
         return pixels
     # Premultiply so transparent RGB does not bleed into hair and facial lines.
@@ -79,7 +80,11 @@ def _filter_character(pixels):
         pixels.get_height(), pixels.get_width(), 4)
     if cv2 is not None:
         premul = cv2.cvtColor(raw, cv2.COLOR_RGBA2mRGBA)
-        cv2.GaussianBlur(premul, (3, 3), 0, dst=premul, borderType=cv2.BORDER_REPLICATE)
+        # Composite already softens horizontal detail. Keep more of it when
+        # area sampling, but smooth thin horizontal strokes moving vertically.
+        sx, sy = (0.48, 0.70) if area_sampling else (0, 0)
+        cv2.GaussianBlur(premul, (3, 3), sx, sigmaY=sy, dst=premul,
+                         borderType=cv2.BORDER_REPLICATE)
         cv2.cvtColor(premul, cv2.COLOR_mRGBA2RGBA, dst=raw)
     else:
         values = raw.astype(np.uint16)
@@ -94,9 +99,72 @@ def _filter_character(pixels):
     return pixels
 
 
+class CharacterLayer:
+    """Resolve the complete pose at 480p before movies, UI and composite."""
+
+    def __init__(self):
+        self.stage = pygame.Surface((VIRTUAL_WIDTH, VIRTUAL_HEIGHT), pygame.SRCALPHA, 32)
+        self.previous = None
+        self.revision = 0
+        self.detail = None
+        self.pose_960 = None
+        self.output = pygame.Surface(self.stage.get_size(), pygame.SRCALPHA, 32)
+        # Inverse of the presenter's point sampling. At 9:4, nearest sampling
+        # at (4*x-1)/9 picks the same far edge as ClassicCanvas.scale_for_stage.
+        self.to_classic = np.array([[4, 0, -1], [0, 4, -1]], np.float32) / 9
+
+    @staticmethod
+    def resolve(raw):
+        # Average covered colour, including partially transparent hair and fades.
+        premul = cv2.cvtColor(raw, cv2.COLOR_RGBA2mRGBA)
+        small = cv2.resize(premul, CLASSIC_SIZE, interpolation=cv2.INTER_AREA)
+        y = cv2.cvtColor(small, cv2.COLOR_BGRA2GRAY).astype(np.float32)
+        low = cv2.GaussianBlur(y, (7, 5), 1.2, sigmaY=0.8)
+        # Keep the silhouette soft. Limit bright overshoot more than dark ink.
+        alpha = cv2.extractChannel(small, 3)
+        interior = cv2.erode(alpha, np.ones((3, 5), np.uint8))
+        detail = np.clip((y - low) * 0.85, -49, 28)
+        gain = np.rint(detail * (interior / np.float32(255))).astype(np.int16)
+        channels = cv2.split(small)
+        for color in channels[:3]:
+            cv2.add(color, gain, dst=color, dtype=cv2.CV_8U)
+            cv2.min(color, alpha, dst=color)
+        return cv2.merge(channels)
+
+    def present(self, screen, *, high_resolution=False):
+        pixels = np.frombuffer(self.stage.get_view('0'), np.uint8).reshape(
+            VIRTUAL_HEIGHT, VIRTUAL_WIDTH, 4)
+        # Text reveal and static poses reuse the previous result, never a
+        # previous background. Compare pixels so blink/haze/fade changes count.
+        if (self.previous is None or high_resolution != (self.pose_960 is not None)
+                or cv2.norm(pixels, self.previous, cv2.NORM_INF)):
+            if high_resolution:
+                # Reuse the area average for the 480p image under the UI.
+                # The 960p lines need no extra sharpening before RCA.
+                premul = cv2.cvtColor(pixels, cv2.COLOR_RGBA2mRGBA)
+                self.pose_960 = cv2.resize(premul, (1280, 960), interpolation=cv2.INTER_AREA)
+                frame = cv2.resize(self.pose_960, CLASSIC_SIZE, interpolation=cv2.INTER_AREA)
+            else:
+                self.pose_960 = None
+                self.detail = None
+                frame = self.resolve(pixels)
+            self.revision += 1
+            dest = np.frombuffer(self.output.get_view('0'), np.uint8).reshape(pixels.shape)
+            cv2.warpAffine(frame, self.to_classic, screen.get_size(), dst=dest,
+                           flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
+            del dest
+            if self.previous is None:
+                self.previous = pixels.copy()
+            else:
+                np.copyto(self.previous, pixels)
+        screen.blit(self.output, (0, 0), special_flags=pygame.BLEND_PREMULTIPLIED)
+
+
 class CharacterImages:
-    def __init__(self, image_manager, budget=RENDER_CACHE_BYTES):
+    def __init__(self, image_manager, budget=RENDER_CACHE_BYTES, *, area_sampling=False):
         self.image_manager = image_manager
+        self.area_sampling = area_sampling
+        self.layer = None
         self.budget = budget
         self.images = OrderedDict()
         self.dimensions = {}
@@ -155,18 +223,19 @@ class CharacterImages:
         source = self.image_manager.get_image(category, key)
         if source is None:
             return None
-        image = self._resize(source, size)
+        image = self._resize(source, size, area_sampling=self.area_sampling and category != 'cg')
         self._store(identity, image)
         return image
 
     @staticmethod
-    def _resize(source, size):
+    def _resize(source, size, *, area_sampling=False):
         scaled = source if size == source.get_size() else pygame.transform.smoothscale(source, size)
         bounds = scaled.get_bounding_rect(min_alpha=1)
         # One transparent border pixel preserves filtered edges when this
         # rendition is used as the source for an intermediate zoom size.
         bounds = bounds.inflate(2, 2).clip(scaled.get_rect()) if bounds else pygame.Rect(0, 0, 1, 1)
-        return CharacterImage(_filter_character(scaled.subsurface(bounds).copy()), bounds, size)
+        pixels = scaled.subsurface(bounds).copy()
+        return CharacterImage(_filter_character(pixels, area_sampling=area_sampling), bounds, size)
 
     def _store(self, identity, image):
         cost = image.pixels.get_pitch() * image.pixels.get_height()
@@ -195,7 +264,8 @@ class CharacterImages:
         source = self.image_manager.get_image(category, key)
         if source is None:
             return []
-        return [((category, key, size), self._resize(source, size))
+        area = self.area_sampling and category != 'cg'
+        return [((category, key, size), self._resize(source, size, area_sampling=area))
                 for size in sorted(missing)]
 
     def prepare_many(self, requests):
@@ -221,11 +291,11 @@ class CharacterImages:
             submit_next(executor)
             while pending:
                 future = pending.popleft()
-                # Keep Windows servicing its cursor and window messages during
-                # long decodes. Leave clicks, key releases and QUIT in the queue.
+                # Main-thread window controls remain live during slow decodes.
                 if current_thread() is main_thread() and pygame.display.get_init():
                     while not wait((future,), timeout=0.016).done:
-                        pygame.event.pump()
+                        if not refresh_loading_window():
+                            pygame.event.pump()
                 for identity, image in future.result():
                     self._store(identity, image)
                 del future
@@ -237,7 +307,10 @@ def character_images(game_state):
     cache = game_state.get('_character_images')
     manager = game_state['image_manager']
     if cache is None or cache.image_manager is not manager:
-        cache = CharacterImages(manager)
+        screen = game_state.get('screen')
+        use_area = (cv2 is not None and screen is not None
+                    and screen.get_size() == (VIRTUAL_WIDTH, VIRTUAL_HEIGHT))
+        cache = CharacterImages(manager, area_sampling=use_area)
         game_state['_character_images'] = cache
     return cache
 

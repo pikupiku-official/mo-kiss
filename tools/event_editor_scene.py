@@ -45,6 +45,7 @@ from core.config import (
 )
 from tools.event_editor_part_templates import CharaPartTemplateStore
 from core.ui.classic import CLASSIC_SIZE
+from core.runtime.composite import Composite
 from dialogue.win95_dialogue import NAME_X, SOLO_X, TEXT_X
 from dialogue.background_manager import get_background_display_size
 
@@ -996,6 +997,8 @@ class StepSceneCanvas(QGraphicsView):
         self._image_manager = image_manager
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
+        self._composite = Composite()
+        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)
         self.setSceneRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT)
         self.setMinimumSize(400, 300)
         self.setBackgroundBrush(QColor(18, 18, 18))
@@ -1333,6 +1336,25 @@ class StepSceneCanvas(QGraphicsView):
 
     def fit_stage(self):
         self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
+
+    def paintEvent(self, event):
+        # Keep the scene interactive, but mix all visible layers at game resolution.
+        frame = QImage(*CLASSIC_SIZE, QImage.Format_RGB32)
+        frame.fill(self.backgroundBrush().color())
+        painter = QPainter(frame)
+        painter.setRenderHints(self.renderHints())
+        self._scene.render(painter, QRectF(frame.rect()), self.sceneRect())
+        painter.end()
+        pixels = frame.bits()
+        pixels.setsize(frame.byteCount())
+        self._composite.apply_bgrx(pixels)
+
+        painter = QPainter(self.viewport())
+        painter.fillRect(self.viewport().rect(), self.backgroundBrush())
+        painter.setWorldTransform(self.viewportTransform())
+        painter.drawImage(self.sceneRect(), frame)
+        self.drawForeground(painter, self.sceneRect())
+        painter.end()
 
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)

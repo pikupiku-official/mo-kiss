@@ -157,6 +157,7 @@ class StartupSplash:
                     if event.type == pygame.KEYDOWN and event.key == pygame.K_F6 and not getattr(event, "repeat", False):
                         self._option = OptionSubsystem.image_option(
                             self._option_surface,
+                            snapshot=self.screen,
                             disabled_actions=("go_to_menu", "save", "load", "return_to_morning"),
                         )
                         mouse_pressed = False

@@ -8,7 +8,7 @@ except (ImportError, OSError):
 import weakref
 from collections import OrderedDict
 from core.config import *
-from .character_images import CharacterImage, character_images, character_scale, image_pixels
+from .character_images import CharacterImage, CharacterLayer, character_images, character_scale, image_pixels
 from .render_monitor import (
     capture_surface_bytes,
     changed_pixel_count,
@@ -315,6 +315,29 @@ def _blit_crossfade(screen, from_image, from_pos, to_image, to_pos, progress):
     # halfway through a crossfade. Build the weighted, premultiplied result on
     # a transparent surface first so old/new weights remain (1-p)/p.
     blended = pygame.Surface(blend_rect.size, pygame.SRCALPHA)
+
+    if screen.get_flags() & pygame.SRCALPHA and cv2 is not None:
+        # Round only after interpolation. Rounding the two weights separately
+        # makes even unchanged clothing pulse during a pose transition.
+        def aligned_pixels(image, bounds, pos):
+            aligned = pygame.Surface(blend_rect.size, pygame.SRCALPHA)
+            if bounds:
+                aligned.blit(get_premultiplied_crop(image, bounds),
+                             (pos[0] + bounds.x - blend_rect.x,
+                              pos[1] + bounds.y - blend_rect.y),
+                             special_flags=pygame.BLEND_RGBA_ADD)
+            return np.frombuffer(aligned.get_view('0'), np.uint8).reshape(
+                blend_rect.height, blend_rect.width, 4)
+
+        old = aligned_pixels(from_image, from_bounds, from_pos)
+        new = aligned_pixels(to_image, to_bounds, to_pos)
+        cv2.addWeighted(old, 1.0 - progress, new, progress, 0, dst=old)
+        # Return to straight alpha before the stage is area-sampled.
+        raw = np.frombuffer(blended.get_view('0'), np.uint8).reshape(old.shape)
+        cv2.cvtColor(old, cv2.COLOR_mRGBA2RGBA, dst=raw)
+        del raw
+        screen.blit(blended, blend_rect.topleft)
+        return
 
     def add_weighted(image, source_bounds, destination_rect, weight):
         visible_rect = destination_rect.clip(blend_rect)
@@ -1267,7 +1290,31 @@ def render_face_parts(game_state, char_name, brow_type, eye_type, mouth_type, ch
     # A blink must not replace either endpoint in the middle of an eye cross-fade.
     draw_part_with_fade('eye', eye_type if (fade_map or {}).get('eye') else final_eye_type)
     draw_part_with_fade('mouth', mouth_type)
+    # During a pause capture only, sample the skin before the blush is drawn.
+    # Keep the final patch too so later layers can occlude this light sample.
+    samples = game_state.get('_pause_skin_samples')
+    region = None
+    if samples is not None and (cheek_type or (fade_map or {}).get('cheek')):
+        fade = (fade_map or {}).get('cheek') or {}
+        for key in {cheek_type, fade.get('from'), fade.get('to')}:
+            if not key:
+                continue
+            image = cache.get('cheek', key, zoom_scale, resample=resample)
+            if image:
+                bounds = _opaque_bounds(image).move(
+                    char_center_x - image.get_width() // 2,
+                    char_center_y - image.get_height() // 2)
+                region = bounds if region is None else region.union(bounds)
+        if region:
+            # Nine virtual pixels correspond to four classic pixels.
+            region = pygame.Rect(region.left // 9 * 9, region.top // 9 * 9,
+                                 9 * ((region.width + 16) // 9),
+                                 9 * ((region.height + 16) // 9)).clip(screen.get_clip())
+        if region:
+            bare = screen.subsurface(region).copy()
     draw_part_with_fade('cheek', cheek_type)
+    if region:
+        samples.append((region, bare, screen.subsurface(region).copy()))
     draw_part_with_fade('effect', effect_type)
     draw_part_with_fade('accessory', accessory_type)
 
@@ -1555,7 +1602,30 @@ def _draw_characters_direct(game_state, character_names=None):
         )
 
 
-def draw_characters(game_state):
+def draw_characters(game_state, *, high_resolution=False):
+    cg = game_state.get('cg_state') or {}
+    if not game_state.get('active_characters') or cg.get('storage') or cg.get('transition'):
+        return _draw_character_scene(game_state)
+
+    cache = character_images(game_state)
+    if not cache.area_sampling:
+        return _draw_character_scene(game_state)
+
+    if cache.layer is None:
+        cache.layer = CharacterLayer()
+    layer = cache.layer
+    screen = game_state['screen']
+    layer.stage.fill((0, 0, 0, 0))
+    game_state['screen'] = layer.stage
+    try:
+        _draw_character_scene(game_state)
+    finally:
+        game_state['screen'] = screen
+    layer.present(screen, high_resolution=high_resolution)
+    return layer
+
+
+def _draw_character_scene(game_state):
     """Draw characters, applying distance-based haze per character.
 
     The direct renderer remains responsible for the complete character pose,

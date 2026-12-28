@@ -128,6 +128,7 @@ class TestSwitchToRouting:
         app = main.GameApplication.__new__(main.GameApplication)
         app.screen = object()
         app.virtual_screen = object()
+        app.scene_manager = mock.Mock(current_subsystem=None)
         app.switch_to = mock.Mock()
         dialogue = mock.Mock()
         constructor = mock.Mock(return_value=dialogue)

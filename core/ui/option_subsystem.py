@@ -11,6 +11,7 @@ from core.ui.option_overlay import (
     OptionOverlay,
     SettingsFaderOverlay,
 )
+from core.ui.phone_overlay import PRESS_MS, PhoneOverlay
 
 
 _DIRECTION_AMOUNTS = {
@@ -40,11 +41,16 @@ class OptionAction(str, Enum):
 class OptionSubsystem:
     """Own modal input/state while an overlay remains the visual frontend."""
 
-    def __init__(self, screen, overlay, fullscreen_callback=None):
+    def __init__(self, screen, overlay, fullscreen_callback=None, *, day_state=None, present=None,
+                 font_sample=""):
+        self._font_sample = font_sample
+        self._present = present
+        self._day_state = day_state
         self.screen = screen
         self.overlay = overlay
         self._fullscreen_callback = fullscreen_callback
         self._settings_parent = None
+        self._confirm_at = None
         self._held_direction_key = None
         self._next_direction_repeat_at_ms = None
 
@@ -53,23 +59,36 @@ class OptionSubsystem:
         return cls(screen, OptionOverlay(screen, parent_mode))
 
     @classmethod
-    def image_option(cls, screen, fullscreen_callback=None, *, disabled_actions=()):
+    def image_option(cls, screen, fullscreen_callback=None, *, disabled_actions=(), day_state=None,
+                     present=None, font_sample="", snapshot=None, dialogue=None,
+                     characters=None, skin_samples=()):
+        overlay = (PhoneOverlay(screen, snapshot, disabled_actions=disabled_actions, dialogue=dialogue,
+                                characters=characters, skin_samples=skin_samples)
+                   if snapshot is not None else OptionImageOverlay(screen, disabled_actions=disabled_actions))
         return cls(
             screen,
-            OptionImageOverlay(screen, disabled_actions=disabled_actions),
+            overlay,
+            font_sample=font_sample,
+            present=present,
+            day_state=day_state,
             fullscreen_callback=fullscreen_callback,
         )
 
     @classmethod
-    def settings(cls, screen, fullscreen_callback=None):
+    def settings(cls, screen, fullscreen_callback=None, *, day_state=None, present=None):
         return cls(
             screen,
-            SettingsFaderOverlay(
-                screen,
-                fullscreen_callback=fullscreen_callback,
-            ),
+            cls._load_settings(screen, day_state, fullscreen_callback, present),
             fullscreen_callback=fullscreen_callback,
         )
+
+    @staticmethod
+    def _load_settings(screen, day_state, fullscreen_callback, present, font_sample=""):
+        if present is not None:
+            from core.ui.loading_screen import LoadingScreen
+            LoadingScreen(screen, present).show("設定画面を読み込み中・・・")
+        return SettingsFaderOverlay(screen, day_state=day_state, fullscreen_callback=fullscreen_callback,
+                                    font_sample=font_sample)
 
     def handle_events(self, events) -> OptionAction | None:
         """Interpret modal input; overlays only expose visual hit/state helpers."""
@@ -84,6 +103,10 @@ class OptionSubsystem:
         if isinstance(self.overlay, SettingsFaderOverlay):
             return self._handle_settings_fader(events)
         return None
+
+    @property
+    def uses_snapshot(self):
+        return isinstance(self.overlay, PhoneOverlay)
 
     def render_overlay(self):
         self.overlay.render_overlay()
@@ -116,6 +139,17 @@ class OptionSubsystem:
 
     def _handle_image_option(self, events):
         now = pygame.time.get_ticks()
+        if isinstance(self.overlay, PhoneOverlay):
+            if self.overlay.is_closing:
+                self._confirm_at = None
+            elif self.overlay.is_opening or self._confirm_at is not None:
+                if any(e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE for e in events):
+                    self._confirm_at = None
+                    self.overlay.start_close()
+                elif self._confirm_at is not None and now >= self._confirm_at:
+                    self._confirm_at = None
+                    return self._dispatch_selection(self.overlay.activate_selection())
+                return None
 
         focus_lost_type = getattr(pygame, "WINDOWFOCUSLOST", None)
         if focus_lost_type is not None and any(
@@ -168,6 +202,13 @@ class OptionSubsystem:
                 has_move = True
             elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 if not has_move:
+                    if isinstance(self.overlay, PhoneOverlay):
+                        if getattr(event, "repeat", False):
+                            continue
+                        self._clear_held_direction()
+                        self.overlay.press_ok()
+                        self._confirm_at = now + PRESS_MS
+                        return None
                     requested_action = self.overlay.activate_selection()
             elif event.key == pygame.K_ESCAPE:
                 self._clear_held_direction()
@@ -181,15 +222,7 @@ class OptionSubsystem:
             self.overlay.move_selection(move_delta)
             return None
         if requested_action is not None:
-            if requested_action == "settings":
-                self._clear_held_direction()
-                self._settings_parent = self.overlay
-                self.overlay = SettingsFaderOverlay(
-                    self.screen,
-                    fullscreen_callback=self._fullscreen_callback,
-                )
-                return None
-            return OptionAction.from_value(requested_action)
+            return self._dispatch_selection(requested_action)
 
         if (
             self._held_direction_key is not None
@@ -205,6 +238,17 @@ class OptionSubsystem:
                 now + _HELD_DIRECTION_REPEAT_MS
             )
         return None
+
+    def _dispatch_selection(self, action):
+        if action == "settings":
+            self._clear_held_direction()
+            self._settings_parent = self.overlay
+            self.overlay = self._load_settings(
+                self.screen, self._day_state, self._fullscreen_callback, self._present,
+                self._font_sample,
+            )
+            return None
+        return OptionAction.from_value(action)
 
     def _handle_settings_fader(self, events):
         if self.overlay.is_closing:
@@ -225,6 +269,9 @@ class OptionSubsystem:
                             and event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE))):
                     self.overlay.advance_intro()
                 continue
+            if event.type == pygame.WINDOWLEAVE:
+                self.overlay.hovered_action = None
+                continue
             if event.type in (pygame.WINDOWFOCUSLOST, pygame.WINDOWMINIMIZED):
                 self.overlay.end_drag()
                 self.overlay.pressed_action = None
@@ -240,7 +287,8 @@ class OptionSubsystem:
                     self.overlay.drag_to(event.pos)
                 continue
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                self.overlay.pressed_action = self.overlay.action_at(event.pos)
+                self.overlay.update_hover(event.pos)
+                self.overlay.pressed_action = self.overlay.hovered_action
                 if self.overlay.pressed_action is None:
                     self.overlay.begin_drag(event.pos)
                 continue
@@ -248,9 +296,10 @@ class OptionSubsystem:
                 continue
 
             self.overlay.end_drag()
+            self.overlay.update_hover(event.pos)
             action = self.overlay.pressed_action
             self.overlay.pressed_action = None
-            if not action or self.overlay.action_at(event.pos) != action:
+            if not action or self.overlay.hovered_action != action:
                 continue
             if action == "resume":
                 self.overlay.start_close()

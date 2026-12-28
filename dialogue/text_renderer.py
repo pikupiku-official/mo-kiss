@@ -694,6 +694,7 @@ class TextRenderer:
             "punctuation_wait_start",
             "paragraph_transition_start",
             "text_complete_time",
+            "auto_deadline_ms",
         ):
             value = getattr(self, attribute, 0)
             if value:
@@ -731,6 +732,7 @@ class TextRenderer:
         return (self.auto_mode or self.skip_mode) and self.is_ready_for_next
     
     def reset_auto_timer(self):
+        self.auto_deadline_ms = None
         # Start from the actual page change. Never repay missed frames in bursts.
         self._skip_started_at = pygame.time.get_ticks() if getattr(self, "skip_mode", False) else None
         self.is_ready_for_next = False

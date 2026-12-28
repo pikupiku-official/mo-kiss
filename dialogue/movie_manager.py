@@ -421,7 +421,7 @@ class MovieManager:
             self.next_frame_at_ms += frame_duration
             frames_read += 1
 
-    def render(self) -> None:
+    def render(self):
         if self.current_frame is None:
             return
         effective_alpha = max(0.0, min(1.0, float(self.state.get("alpha", 0.0))))
@@ -521,6 +521,7 @@ class MovieManager:
             screen.blit(surface, destination)
         finally:
             screen.set_clip(old_clip)
+        return surface, destination
 
 
 def get_movie_manager(game_state: Dict[str, Any]) -> MovieManager:
@@ -537,7 +538,7 @@ def update_movie(game_state: Dict[str, Any]) -> None:
         manager.update()
 
 
-def draw_movie(game_state: Dict[str, Any]) -> None:
+def draw_movie(game_state: Dict[str, Any]):
     manager = game_state.get("movie_manager")
     if manager is not None:
         # DialogueSubsystem swaps game_state['screen'] to the fixed virtual
@@ -547,4 +548,4 @@ def draw_movie(game_state: Dict[str, Any]) -> None:
         target = game_state.get("screen")
         if target is not None and manager.screen is not target:
             manager.screen = target
-        manager.render()
+        return manager.render()

@@ -21,6 +21,13 @@ class DebugHud:
         game_state = getattr(subsystem, "game_state", None)
         if not isinstance(game_state, dict):
             return lines
+        controller = getattr(application, "window_controller", None)
+        height = getattr(controller, "last_scene_height", None)
+        if height and game_state.get("active_characters"):
+            cg = game_state.get("cg_state") or {}
+            if not (cg.get("storage") or cg.get("transition")):
+                from core import config
+                lines.append(f"PORTRAIT  {height}p   VIEW  {config.WINDOW_CONTENT_HEIGHT}p")
         try:
             from dialogue.controller2 import is_input_blocked
 

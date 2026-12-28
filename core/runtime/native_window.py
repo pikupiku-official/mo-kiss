@@ -1,9 +1,44 @@
 """Win32 geometry for the single window owned by pygame.display."""
 
 import ctypes
+import math
 from ctypes import wintypes
 
 import pygame
+
+
+def _caption_height(dpi, system_height, diagonal=0):
+    # Physical panel size matters even when both displays run at 100%.
+    if 0 < diagonal <= 18.5 or (not diagonal and dpi > 96):
+        return system_height
+    return round(14 * dpi / 96)
+
+
+def caption_metrics():
+    """Return the active screen's DPI and caption-button height."""
+    if not pygame.display.get_surface() or pygame.display.get_driver() != "windows":
+        return 96, 14
+    user = ctypes.windll.user32
+    if not hasattr(user, "GetDpiForWindow"):
+        return 96, 14
+    hwnd = wintypes.HWND(pygame.display.get_wm_info()["window"])
+    dpi = user.GetDpiForWindow(hwnd) or 96
+    from PyQt5.QtWidgets import QApplication
+    diagonal = 0
+    if QApplication.instance() is not None:
+        # Qt and Win32 share screen origins on Windows, even at mixed DPI.
+        user.MonitorFromWindow.restype = wintypes.HMONITOR
+        monitor = user.MonitorFromWindow(hwnd, 2)
+        info = _MonitorInfo(size=ctypes.sizeof(_MonitorInfo))
+        if user.GetMonitorInfoW(wintypes.HMONITOR(monitor), ctypes.byref(info)):
+            for screen in QApplication.screens():
+                rect = screen.geometry()
+                if (rect.x(), rect.y()) == (info.monitor.left, info.monitor.top):
+                    size = screen.physicalSize()
+                    if size.width() > 0 and size.height() > 0:
+                        diagonal = math.hypot(size.width(), size.height()) / 25.4
+                    break
+    return dpi, _caption_height(dpi, max(22, user.GetSystemMetricsForDpi(31, dpi)), diagonal)
 
 
 class _MonitorInfo(ctypes.Structure):
@@ -73,7 +108,7 @@ class WindowsWindow:
         if rect.size != self.client_size():
             # SDL owns the client area and its backing surface. With the same
             # software-window flags, set_mode resizes that window in place.
-            flags = pygame.RESIZABLE | pygame.NOFRAME
+            flags = pygame.NOFRAME
             if not self.is_visible():
                 flags |= pygame.HIDDEN
             pygame.display.set_mode(rect.size, flags)

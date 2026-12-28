@@ -36,9 +36,10 @@ def tip_lines(text):
 class LoadingScreen:
     """Render into the game canvas. Only the window controller owns the outer frame."""
 
-    def __init__(self, screen, present=None):
+    def __init__(self, screen, present=None, *, service_window=None):
         self.screen = screen
         self.present = present
+        self.service_window = service_window
         self.typeface = PixelText()
         self._last_frame = None
         self._last_present_ms = 0
@@ -65,22 +66,27 @@ class LoadingScreen:
                 center(line, 300 + i * LINE_HEIGHT, NAME_SIZE)
         return self.canvas
 
-    def _present(self):
+    def _present(self, *, serviced=False):
+        if self.service_window and not serviced:
+            self.service_window()
         self.screen.blit(ClassicCanvas.scale_for_stage(self.canvas, self.screen.get_size()), (0, 0))
         self._last_present_ms = pygame.time.get_ticks()
         self._last_mouse = pygame.mouse.get_pos()
-        if self.present is None or self.present():
-            pygame.display.flip()
+        from core.runtime.window_controller import finish_present
+        finish_present(self.present() if self.present else True)
         pygame.event.pump()
 
     def refresh_cursor(self):
         """Keep the software cursor moving even between progress segments."""
-        pygame.event.pump()
+        if self.service_window:
+            self.service_window()
+        else:
+            pygame.event.pump()
         if self.present is None or self._last_frame is None:
             return
         elapsed = pygame.time.get_ticks() - self._last_present_ms
-        if elapsed >= FRAME_MS or (elapsed >= 16 and pygame.mouse.get_pos() != self._last_mouse):
-            self._present()
+        if elapsed >= FRAME_MS or (elapsed >= 16 and (self.service_window or pygame.mouse.get_pos() != self._last_mouse)):
+            self._present(serviced=True)
 
     def show(self, message="読み込み中・・・", progress=None):
         if progress is not None and (progress == 0 or self.tip is None):
@@ -130,6 +136,12 @@ def event_loading_label(percent):
     return "効果音を読み込み中・・・"
 
 
+def resume_loading_label(percent):
+    if percent < 2 or percent >= 95:
+        return "ゲームを復元中・・・"
+    return event_loading_label(percent)
+
+
 class _LoadingProgress:
     def __init__(self, screen, message):
         self.screen = screen
@@ -151,17 +163,34 @@ _active_progress = ContextVar("loading_progress", default=None)
 
 
 @contextmanager
-def loading_progress(message="読み込み中・・・", screen=None, *, present=None, initial_percent=0):
+def loading_progress(message="読み込み中・・・", screen=None, *, present=None, initial_percent=0,
+                     service_window=None):
     """Show measured progress only for the active loading transition."""
-    painter = LoadingScreen(screen, present) if present is not None else get_loading_screen(screen)
+    painter = (LoadingScreen(screen, present, service_window=service_window)
+               if present is not None else get_loading_screen(screen))
     progress = _LoadingProgress(painter, message)
     token = _active_progress.set(progress)
     try:
-        progress.update(initial_percent)
+        if initial_percent is None:
+            painter.show(message)
+        else:
+            progress.update(initial_percent)
         yield progress
-        progress.update(100)
+        if initial_percent is None:
+            painter.refresh_cursor()
+        else:
+            progress.update(100)
     finally:
         _active_progress.reset(token)
+
+
+def refresh_loading_window():
+    """Service the active load while waiting for a single asset."""
+    progress = _active_progress.get()
+    if progress is not None and isinstance(progress.screen, LoadingScreen):
+        progress.screen.refresh_cursor()
+        return True
+    return False
 
 
 def report_loading_progress(percent):

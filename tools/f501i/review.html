@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>モーキス　携帯ポーズ画面　撮影比較</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; color:#f1f0e9; background:#181b1f; font:14px/1.65 "Yu Gothic UI",sans-serif }
+  main { margin:4vh auto; max-width:948px; padding:12px }
+  header { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap }
+  h1 { font-size:21px; margin:0; font-weight:600; letter-spacing:.035em }
+  a { color:#b7d7f6; text-underline-offset:4px }
+  section { display:grid; grid-template-columns:minmax(0,640px) 1fr; margin-top:18px; gap:20px }
+  figure { margin:0 }
+  img { width:100%; height:auto; aspect-ratio:4/3; display:block; background:#47494b }
+  figcaption,footer { color:#c3c6c9; margin:10px 0 }
+  h2 { margin:0 0 5px; color:#c3c6c9; font-weight:500; font-size:13px }
+  nav div { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:14px }
+  button { padding:7px 2px; font:inherit; color:inherit; background:#282e35; border:1px solid #434a54; cursor:pointer }
+  button:hover { border-color:#b7d7f6 }
+  button[aria-pressed=true] { background:#cbdab7; color:#192119 }
+  footer { border-top:1px solid #434a54; padding-top:12px; font-size:13px }
+  @media(max-width:820px){section{grid-template-columns:1fr} main{max-width:664px;margin:0 auto} nav div {grid-template-columns:repeat(auto-fit,minmax(90px,1fr))}}
+</style>
+<main>
+<header><h1>F501i HYPER　携帯ポーズ画面</h1><a href="../../outputs/f501i-study/hero-optical-proof.png">4枚を並べて見る</a></header>
+<section>
+<figure>
+<a id="full" target="_blank" rel="noopener"><img id="photo" width="640" height="480" alt="携帯と右手"></a>
+<figcaption id="caption" aria-live="polite"></figcaption>
+</figure>
+<nav aria-label="撮影比較"></nav>
+</section>
+<footer>左右キーで画像を切り替えます。画像をクリックすると原寸で開きます。時刻・電波・電池は可読性確認用です。</footer>
+</main>
+<script>
+const groups=[
+  ['構えた瞬間　640 × 480',[
+    ['教室','hero-optical-indoor','背景と仮の時計を合成し、RCAを1回通した表示です。'],
+    ['屋外','hero-optical-outdoor','校門前の明るい背景で輪郭と液晶を確認できます。'],
+    ['撮影直後','hero-optical','Cycles 128サンプル。背景は比較用のグレーです。'],
+    ['共通加工後','hero-optical-plate','ミキサーと同じ色補正、JPEG、減色を経た透過素材です。']]],
+  ['構図と撮影方法',[
+    ['右傾き','rest-optical-indoor','上端と手首の余白を変えた別案です。'],
+    ['接写','near-optical-indoor','下端を切って液晶の面積を広げています。'],
+    ['画素中心固定','hero-indoor','同じ構図でミキサーのOSLカメラと64サンプルを試したものです。'],
+    ['左キー','reach-hero-optical-indoor','左端への親指の届き方を確認するための静止画です。']]],
+  ['手と筐体　形状確認',[
+    ['正面','front-optical','手を外した正面です。','front-3x-optical'],
+    ['斜め','device-optical','側面の継ぎ目とアンテナ位置を確認できます。','device-3x-optical'],
+    ['握り','grip-optical','右キーに添えた親指と4本の支え指です。','grip-3x-optical'],
+    ['左へ伸ばす','reach-grip-optical','筐体は動かさずに親指を左へ伸ばした姿勢です。'],
+    ['指先側','side-optical','左の縁を包む指と数字キーの間隔を確認できます。'],
+    ['親指側','thumb-optical','右側面から見た親指の位置です。'],
+    ['背面','back-optical','握りの確認用です。背面の印字は省略しています。'],
+    ['全体の拡大','hero-optical','クリックで1920 × 1440の再撮影を開きます。','hero-3x-optical']]]
+]
+const buttons=[]
+const photo=document.querySelector('#photo')
+const file=name=>'../../outputs/f501i-study/'+name+'.png'
+let index=0
+for (const [title, entries] of groups) {
+  const nav=document.querySelector('nav')
+  const h=document.createElement('h2')
+  h.textContent=title
+  const div=document.createElement('div')
+  nav.append(h,div)
+  for (const [label,name,note,large] of entries) {
+    const b=document.createElement('button')
+    b.textContent=label
+    b.onclick=()=>{
+      index=buttons.indexOf(b)
+      buttons.forEach(v=>v.setAttribute('aria-pressed',String(v===b)))
+      document.querySelector('#full').href=file(large || name)
+      document.querySelector('#caption').textContent=note
+      photo.alt=label
+      photo.src=file(name)
+    }
+    div.append(b)
+    buttons.push(b)
+  }
+}
+buttons[0].click()
+document.addEventListener('keydown',e=>{
+  if (!['ArrowLeft','ArrowRight'].includes(e.key)) return
+  e.preventDefault()
+  const next=buttons[(index+(e.key==='ArrowLeft'?-1:1)+buttons.length)%buttons.length]
+  next.click()
+  next.focus()
+})
+</script>
+</html>

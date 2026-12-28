@@ -38,7 +38,9 @@ _OPTION_ACTIONS = {
     6: "settings",
 }
 
-_SETTINGS_FRAME_DURATION_MS = 120
+# Durations in playback order. Accelerate through the middle photograph.
+_SETTINGS_OPEN_MS = (160, 100, 60, 120, 160)
+_SETTINGS_CLOSE_MS = (140, 100, 60, 180, 480)
 _MIXER_INTRO = (
     "父さんがアメリカに転勤する時に置いてった、\n"
     "ＢＯＳＳの８チャンネルミキサー、ＢＸ－８００。",
@@ -48,6 +50,7 @@ _MIXER_INTRO = (
 )
 _MIXER_RETURN = "設定するか・・・"
 _SETTINGS_SOURCE_SIZE = (640, 480)
+_FONT_LABELS = {"Ayu": "ゴシック", "Kappa": "明朝風"}
 # The five rails spread slightly toward the viewer in each photograph.
 # Store leftmost and rightmost cap centers at both ends of travel.
 _SETTINGS_SHOTS = (
@@ -185,12 +188,17 @@ class OptionOverlay:
 class SettingsFaderOverlay:
     """Five faders and a latching display switch on a photographed mixer."""
 
-    def __init__(self, screen: pygame.Surface, fullscreen_callback=None):
+    def __init__(self, screen: pygame.Surface, fullscreen_callback=None, *, day_state=None, font_sample=""):
         self.screen = screen
         self.settings = get_settings_manager()
         self.fullscreen_callback = fullscreen_callback
         from core.ui.pixel_text import PixelText
         self._labels = PixelText()
+        sample = font_sample or _MIXER_RETURN
+        self._font_samples = {
+            "Ayu": self._labels.label(sample, max_width=480),
+            "Kappa": PixelText(font_index=1).label(sample, max_width=480),
+        }
         self.dragging_fader = None
         self._grab_offset = 0
         self.hovered_action = None
@@ -205,15 +213,20 @@ class SettingsFaderOverlay:
         self._knob = load("button").convert_alpha()
         self._shadow = pygame.mask.from_surface(self._knob).to_surface(
             setcolor=(0, 0, 0, 134), unsetcolor=(0, 0, 0, 0))
+        self._day_state = day_state
+        self._closing_started_at_ms = None
+        if day_state is None:
+            self._opened_at_ms = pygame.time.get_ticks()
+            return
+
         from dialogue.text_renderer import TextRenderer
         self._intro = TextRenderer(self._frames[0].copy())
         self._intro.enable_win95()
         self._intro.enable_date_display(False)
         self._intro.set_char_delay(self.settings.text_delay_ms())
-        self._paragraphs = iter((_MIXER_RETURN,) if self.settings.get("mixer_intro_seen") else _MIXER_INTRO)
+        self._paragraphs = iter((_MIXER_RETURN,) if day_state.mixer_intro_seen else _MIXER_INTRO)
         self._begin_paragraph(next(self._paragraphs))
         self._opened_at_ms = None
-        self._closing_started_at_ms = None
 
     def _begin_paragraph(self, text):
         self._intro.set_dialogue(text, monologue=True)
@@ -234,10 +247,9 @@ class SettingsFaderOverlay:
         if paragraph is not None:
             self._begin_paragraph(paragraph)
             return
-        if not self.settings.get("mixer_intro_seen"):
-            self.settings.set("mixer_intro_seen", True)
+        self._day_state.mixer_intro_seen = True
         # The wide shot has already been held for the player's input.
-        self._opened_at_ms = pygame.time.get_ticks() - _SETTINGS_FRAME_DURATION_MS
+        self._opened_at_ms = pygame.time.get_ticks() - _SETTINGS_OPEN_MS[0]
 
     @property
     def is_opening(self):
@@ -245,7 +257,7 @@ class SettingsFaderOverlay:
             return self.awaiting_intro
         return not self.is_closing and (
             pygame.time.get_ticks() - self._opened_at_ms
-            < len(self._frames) * _SETTINGS_FRAME_DURATION_MS)
+            < sum(_SETTINGS_OPEN_MS))
 
     @property
     def is_closing(self):
@@ -258,18 +270,18 @@ class SettingsFaderOverlay:
             now = pygame.time.get_ticks()
             # Reverse from the current shot when dismissed mid-zoom.
             current = self._frame_index(now)
-            remaining = len(self._frames) - 1 - current
-            if self.awaiting_intro:
-                # Don't flash the undimmed wide shot when cancelling narration.
-                remaining = len(self._frames)
-            self._closing_started_at_ms = now - remaining * _SETTINGS_FRAME_DURATION_MS
+            skipped = len(self._frames) - 1 - current
+            self._closing_started_at_ms = now - sum(_SETTINGS_CLOSE_MS[:skipped])
 
     def is_close_animation_finished(self):
         if self._closing_started_at_ms is None:
             return False
+        if self._opened_at_ms is None:
+            # Cancelling narration already on the wide shot closes immediately.
+            return True
         return (
             pygame.time.get_ticks() - self._closing_started_at_ms
-            >= len(self._frames) * _SETTINGS_FRAME_DURATION_MS
+            >= sum(_SETTINGS_CLOSE_MS)
         )
 
     def begin_drag(self, pos):
@@ -344,12 +356,16 @@ class SettingsFaderOverlay:
 
     def _frame_index(self, now):
         last = len(self._frames) - 1
-        if self.is_closing:
-            elapsed = now - self._closing_started_at_ms
-            return max(0, last - elapsed // _SETTINGS_FRAME_DURATION_MS)
         if self.awaiting_intro:
             return 0
-        return min((now - self._opened_at_ms) // _SETTINGS_FRAME_DURATION_MS, last)
+        closing = self.is_closing
+        elapsed = now - (self._closing_started_at_ms if closing else self._opened_at_ms)
+        durations = _SETTINGS_CLOSE_MS if closing else _SETTINGS_OPEN_MS
+        for index, duration in enumerate(durations):
+            if elapsed < duration:
+                return last - index if closing else index
+            elapsed -= duration
+        return 0 if closing else last
 
     @staticmethod
     def _rail_centers(shot, y):
@@ -393,7 +409,12 @@ class SettingsFaderOverlay:
             caption(self._display_value(i, self.settings.get(key)), x, 411,
                     highlight if active else paper, 14)
 
-        caption("会話書体", 192, 456)
+        selected_font = self.settings.get("dialogue_font")
+        if self.hovered_action in _FONT_LABELS and self.dragging_fader is None:
+            sample = self._font_samples[self.hovered_action]
+            frame.blit(sample, sample.get_rect(center=(387, 163)))
+
+        caption("本文書体", 164, 456)
         for action, rect in self._choice_rects():
             if action == "fullscreen":
                 continue
@@ -402,9 +423,9 @@ class SettingsFaderOverlay:
             x, y = rect.center
             if action == self.pressed_action:
                 y += 2
-            if action in ("Ayu", "Kappa"):
-                selected = self.settings.get("dialogue_font") == action
-                caption(("● " if selected else "○ ") + action, x, y, color)
+            if action in _FONT_LABELS:
+                selected = selected_font == action
+                caption(("● " if selected else "○ ") + _FONT_LABELS[action], x, y, color)
             else:
                 caption("［戻る］" if action == "resume" else "［初期設定に戻す］", x, y, color)
 
@@ -429,8 +450,8 @@ class SettingsFaderOverlay:
         return (
             ("fullscreen", pygame.Rect(18, 215, 56, 74)),
             ("resume", pygame.Rect(15, 439, 90, 33)),
-            ("Ayu", pygame.Rect(240, 439, 66, 33)),
-            ("Kappa", pygame.Rect(310, 439, 78, 33)),
+            ("Ayu", pygame.Rect(208, 439, 100, 33)),
+            ("Kappa", pygame.Rect(310, 439, 92, 33)),
             ("reset", pygame.Rect(445, 439, 166, 33)),
         )
 

@@ -70,12 +70,14 @@ class SEManager:
 
     def prepare_effects(self, steps):
         """Decode the first distinct scripted effects without playing them."""
+        from core.ui.loading_screen import refresh_loading_window
         names = dict.fromkeys(
             action["params"]["file"]
             for step in steps for action in step.get("actions") or ()
             if action.get("action") == "se_play" and (action.get("params") or {}).get("file")
         )
         for name in list(names)[:self.max_cache_size]:
+            refresh_loading_window()
             try:
                 path = os.path.join(self.SE_PATH, self._resolve_filename(name))
                 self._get_cached_sound(path)

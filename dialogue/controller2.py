@@ -616,6 +616,77 @@ def _ir_fast_forward_animations(game_state, duration_ms):
     game_state["ir_anim_end_time"] = (now + duration_ms) if active_anims else None
 
 
+def _auto_delay_ms(game_state):
+    """Return None at the last readable page. Inspect upcoming KS without playing it."""
+    from copy import copy
+    from dialogue.ir_model import MONOLOGUE_SPEAKERS
+
+    renderer = game_state["text_renderer"]
+    page = renderer.win95
+    if page and page.first + page.capacity < len(page.rows):
+        return 1800 if page.solo else 600
+
+    steps = game_state["ir_data"]["steps"]
+    loader = game_state.get("dialogue_loader")
+    preview = None
+    skip_depth = 0
+    clear = False
+    for index in range(game_state["ir_step_index"] + 1, len(steps)):
+        step = steps[index]
+        for action in step.get("actions") or ():
+            kind = action["action"]
+            params = action.get("params") or {}
+            if skip_depth:
+                skip_depth += (kind == "if_start") - (kind == "if_end")
+            elif kind == "if_start":
+                if not loader or not (preview or loader).check_condition(params.get("condition", "")):
+                    skip_depth = 1
+            elif kind == "flag_set" and loader and params.get("name") is not None:
+                if preview is None:
+                    preview = copy(loader)
+                    preview.story_flags = loader.story_flags.copy()
+                preview.story_flags[params["name"]] = params.get("value")
+            elif kind == "choice":
+                return 1800 if page and page.solo else 600
+            elif kind in ("scroll_stop", "fadeout"):
+                clear = True
+        text = step.get("text") or {}
+        body = text.get("body")
+        if skip_depth or not body:
+            continue
+        if body == "＿＿＿":
+            clear = True
+            continue
+        if not page or not page.solo:
+            return 600
+        if page.separator:
+            return 800
+        speaker = renderer.name_manager.substitute_variables(text.get("speaker") or "")
+        solo = text.get("monologue")
+        if solo is None:
+            solo = speaker in MONOLOGUE_SPEAKERS
+        if not solo:
+            return 1200
+        if clear or page.would_clear_history(renderer.name_manager.substitute_variables(body), speaker):
+            return 1800
+        return 800
+    return None
+
+
+def _auto_waiting(game_state):
+    renderer = game_state["text_renderer"]
+    if renderer.skip_mode or not game_state.get("use_ir") or not renderer.current_text:
+        return False
+    now = pygame.time.get_ticks()
+    if renderer.auto_deadline_ms is None:
+        delay = _auto_delay_ms(game_state)
+        if delay is None:
+            renderer.toggle_auto_mode()
+            return True
+        renderer.auto_deadline_ms = (renderer.text_complete_time or now) + delay
+    return now < renderer.auto_deadline_ms
+
+
 def update_game(game_state):
     """ゲーム状態の更新"""
     # TextRendererの初期設定が完了していない場合は実行
@@ -674,7 +745,8 @@ def update_game(game_state):
         is_ir_idle(game_state) and
         not is_input_blocked(game_state) and
         not game_state['backlog_manager'].is_showing_backlog() and
-        not game_state['choice_renderer'].is_choice_showing()):
+        not game_state['choice_renderer'].is_choice_showing() and
+        not _auto_waiting(game_state)):
         # 自動的に次の対話に進む
         renderer = game_state['text_renderer']
         if getattr(renderer, "win95", None) and renderer.advance_text_page():

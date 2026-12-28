@@ -45,6 +45,10 @@ class Win95Dialogue(PixelText):
         super().__init__()
         self.hud = DialogueHUD(self)
         self._kappa = PixelText(font_index=1)
+        # Open both faces during scene preparation, before the player switches.
+        self._font(NAME_SIZE)
+        self._font(BODY_SIZE)
+        self._kappa._font(BODY_SIZE)
         self.pitch = SPEECH_PITCH
         self.solo = False
         self.separator = False
@@ -113,12 +117,29 @@ class Win95Dialogue(PixelText):
         shown = sum(row.activation <= count for row in visible)
         return self._top() + max(0, shown - 1) * self.pitch
 
+    def would_clear_history(self, text, speaker):
+        """Check whether another solo paragraph fits without changing the page."""
+        if self.break_before_next or self.speaker != speaker or text == "＿＿＿":
+            return True
+        top = self._top() + (len(self.rows) - self.first) * LINE_HEIGHT + 12
+        return top + (len(self.layout(text).lines) - 1) * LINE_HEIGHT + 20 > 460
+
     def next_page(self):
         if self.first + self.capacity >= len(self.rows):
             return False
         self.history.clear()
         self._select_page(self.first + self.capacity)
         return True
+
+    def visible_excerpt(self, count):
+        """Only glyphs already revealed on this page, without ruby markup."""
+        if self.separator:
+            return ""
+        return "".join(
+            glyph.source.char
+            for row in self.rows[self.first:self.first + self.capacity]
+            for glyph in row.glyphs if glyph.source.index < count
+        ).strip()
 
     def snapshot(self, count):
         return dict(monologue=self.solo, history=list(self.history), first=self.first,
@@ -140,13 +161,15 @@ class Win95Dialogue(PixelText):
     def draw_name(self, target, name, y, color):
         self._write(target, NAME_X, y, name, NAME_SIZE, color=color)
 
-    def draw_line(self, target, row, y, color, *, count=None, history=False, narration=False):
+    def draw_line(self, target, row, y, color, *, count=None, history=False, choice=False):
         if count is None:
             count = row.end
         ruby = {}
         solo = self.solo and not history
-        speech = not (narration if history else solo)
-        face = self._kappa if speech and get_settings_manager().get("dialogue_font") == "Kappa" else self
+        kappa = not choice and get_settings_manager().get("dialogue_font") == "Kappa"
+        face = self._kappa if kappa else self
+        # Kappa has a bitmap only at 20px. Keep Ayu's original 18px solo text.
+        size = NAME_SIZE if solo and not kappa else BODY_SIZE
         origin = SOLO_X if solo else TEXT_X
         end = origin
         for glyph in row.glyphs:
@@ -154,7 +177,7 @@ class Win95Dialogue(PixelText):
             if char.index >= count:
                 break
             x = origin + glyph.x
-            end = face._write(target, x, y, char.char, NAME_SIZE if solo else BODY_SIZE, color=color)
+            end = face._write(target, x, y, char.char, size, color=color)
             if char.boten:
                 pg.draw.circle(target, color, (x + glyph.width // 2, y - 5), 1)
             if char.ruby:

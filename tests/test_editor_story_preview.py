@@ -22,12 +22,34 @@ from dialogue.ir_builder import build_ir_from_normalized
 from dialogue.text_renderer import TextRenderer
 from event_editor import EventEditorGUI, StepEditorDialog
 from tools import preview_dialogue as preview
+from core.runtime.composite import Composite
 from tools.event_editor_steps import parse_editor_steps, preview_indices
 
 
 APP = QApplication.instance() or QApplication([])
 EVENTS = Path(__file__).resolve().parents[1] / "events"
 SIZE = (config.VIRTUAL_WIDTH, config.VIRTUAL_HEIGHT)
+
+
+def test_object_preview_filters_the_visible_scene_once():
+    from PyQt5.QtGui import QColor, QBrush, QPen
+    from PyQt5.QtCore import Qt
+    from tools.event_editor_scene import StepSceneCanvas
+
+    view = StepSceneCanvas()
+    view.resize(644, 484)
+    view.show()
+    view.fit_stage()
+    view.scene().addRect(0, 0, *SIZE, QPen(Qt.NoPen), QBrush(QColor("black")))
+    view.scene().addRect(SIZE[0] // 2, 0, SIZE[0] // 2, SIZE[1],
+                         QPen(Qt.NoPen), QBrush(QColor("red")))
+    image = view.viewport().grab().toImage()
+    view.close()
+    expected = pygame.Surface(CLASSIC_SIZE)
+    expected.fill("red", (320, 0, 320, 480))
+    Composite().apply(expected)
+    for x in range(314, 327):
+        assert image.pixelColor(x + 2, 242).getRgb()[:3] == expected.get_at((x, 240))[:3]
 
 
 @pytest.fixture(autouse=True)
@@ -78,7 +100,8 @@ def test_snapshot_and_editor_text_match_campaign_pixels(tmp_path, key, number):
     assert preview.preview_step_image(str(path), number, str(png), runtime=runtime,
                                       output_size=CLASSIC_SIZE), runtime.get("last_error")
     expected_rgb = pygame.image.tobytes(expected, "RGB")
-    assert pygame.image.tobytes(pygame.image.load(str(png)), "RGB") == expected_rgb
+    Composite().apply(expected)
+    assert pygame.image.tobytes(pygame.image.load(str(png)), "RGB") == pygame.image.tobytes(expected, "RGB")
 
     lines = source.splitlines()
     actions = [EventEditorGUI._extract_actions_from_step(None, step, lines) for step in steps]

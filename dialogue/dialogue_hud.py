@@ -71,9 +71,24 @@ class DialogueHUD:
         self.fade_from = 0
         self.cached = None
         self.mode = ""
+        self._paused_at = None
+        self._paused_ms = 0
+
+    def _now(self):
+        ticks = pg.time.get_ticks() if self._paused_at is None else self._paused_at
+        return ticks - self._paused_ms
+
+    def pause(self):
+        if self._paused_at is None:
+            self._paused_at = pg.time.get_ticks()
+
+    def resume(self):
+        if self._paused_at is not None:
+            self._paused_ms += pg.time.get_ticks() - self._paused_at
+            self._paused_at = None
 
     def activity(self):
-        now = pg.time.get_ticks()
+        now = self._now()
         self.fade_from = self._visibility(now)
         self.last_input = now
 
@@ -156,16 +171,32 @@ class DialogueHUD:
             self.items = [self.font.label(title, size=14) for title in headlines]
             self.length = sum(image.get_width() + 70 for image in self.items)
 
+    def _news_position(self, elapsed):
+        # At 30 fps, timing jitter around a half-pixel boundary can cause
+        # alternating 0/2 px steps. Prefer 1 px while within one pixel of
+        # the timeline. Re-anchor after stalls and on repeated renders.
+        target = elapsed * 30
+        position = (target + 500) // 1000
+        if 20 <= elapsed - self._news_time <= 49:
+            following = self._news_pixel + 1
+            if abs(following * 1000 - target) < 1000:
+                position = following
+        elif elapsed == self._news_time:
+            return self._news_pixel
+        self._news_time, self._news_pixel = elapsed, position
+        return position
+
     def draw(self, renderer, labels):
         screen = renderer.screen
         mode = "SKIP" if renderer.skip_mode else "AUTO" if renderer.auto_mode else ""
-        now = pg.time.get_ticks()
+        now = self._now()
         if mode != self.mode:
             self.mode = mode
             self.mode_start = now
         if self.day != labels[0]:
             self.day = labels[0]
             self.started = self.last_input = now
+            self._news_time = self._news_pixel = 0
             self.fade_from = 0
         elapsed = now - self.started
         colon_on = not labels[2] or elapsed % 1000 < 500
@@ -174,8 +205,7 @@ class DialogueHUD:
             self._build(labels, mode, colon_on)
             self.cached = key
             self.strip_key = None
-        # Round to the nearest pixel so 33/34 ms frames advance evenly at 30 fps.
-        self.offset = ((elapsed * 30 + 500) // 1000) % self.length if self.items else 0
+        self.offset = self._news_position(elapsed) % self.length if self.items else 0
         visibility = self._visibility(now) if self.items else 0
         strip_key = (self.offset if visibility else 0, visibility)
         if self.strip_key != strip_key:

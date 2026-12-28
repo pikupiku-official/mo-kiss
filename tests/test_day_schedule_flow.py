@@ -181,6 +181,24 @@ def _finish_intro(app):
     assert not app.current_subsystem.fixed
 
 
+def test_mixer_intro_follows_saved_progress(campaign):
+    app, _ = campaign([])
+    flow = app.day_flow
+    assert not flow.state.mixer_intro_seen
+    flow.state.mixer_intro_seen = True
+    _finish_intro(app)
+    assert flow.state.mixer_intro_seen
+    assert app._save_manual_slot("saveslot_01")
+    flow.start_game()
+    assert not flow.state.mixer_intro_seen
+    assert app._load_manual_slot("saveslot_01")
+    app.resume_loaded_state()
+    assert flow.state.mixer_intro_seen
+    legacy = flow.snapshot()
+    legacy.pop("mixer_intro_seen")
+    assert not flow.read_snapshot(legacy, playback=False).mixer_intro_seen
+
+
 def test_fixed_dates_and_empty_day_use_calendar(campaign):
     app, _ = campaign([])
     assert set(app.main_menu.menu_choices.choices) == {"はじめから", "つづきから", "設定", "終了"}
@@ -388,3 +406,58 @@ def test_late_preload_continues_on_loading_screen(campaign, monkeypatch):
     app._handle_transition(result)
     assert shown == [57, 95, 100]
     assert len(states) == 1 and app.current_subsystem.game_state is states[0]
+
+
+@pytest.mark.parametrize("from_menu", [True, False])
+def test_slot_feedback_covers_save_and_restore(campaign, monkeypatch, from_menu):
+    from core.ui.loading_screen import LoadingScreen, report_loading_progress
+
+    app, _ = campaign([])
+    app._handle_transition(BeginDay(()))
+    app.current_subsystem.paragraph_index = 7
+    app.show_option()
+    frames = []
+    original = LoadingScreen.show
+
+    def record(screen, message, progress=None):
+        frames.append((message, progress))
+        original(screen, message, progress)
+
+    monkeypatch.setattr(LoadingScreen, "show", record)
+    app.show_slot_screen("save")
+    app._handle_slot_result(app.slot_screen._activate_choice(0))
+    assert frames == [("セーブ中・・・", None)]
+    assert app.slot_screen is None and app.option_subsystem
+
+    if from_menu:
+        app.hide_option()
+        app.switch_to_menu()
+        app.switch_to_load()
+        selector = app.current_subsystem
+    else:
+        app.show_slot_screen("load")
+        selector = app.slot_screen
+
+    flow = app._get_session_flow()
+    factory = flow._dialogue_factory
+
+    def create(event_file):
+        report_loading_progress(2)
+        report_loading_progress(60)
+        return factory(event_file)
+
+    monkeypatch.setattr(flow, "_dialogue_factory", create)
+    result = selector._activate_choice(0)
+    assert frames[-1] == ("セーブデータを読み込み中・・・", None)
+    if from_menu:
+        app._handle_transition(result)
+    else:
+        app._handle_slot_result(result)
+    assert frames[2:] == [
+        ("ゲームを復元中・・・", 0),
+        ("シナリオを読み込み中・・・", 2),
+        ("画像を読み込み中・・・", 60),
+        ("ゲームを復元中・・・", 100),
+    ]
+    assert app.current_subsystem.paragraph_index == 7
+    assert not app.slot_screen and not app.option_subsystem

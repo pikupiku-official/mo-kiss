@@ -6,6 +6,7 @@ import pygame
 
 from core.config import DEBUG, GAME_FPS, DEBUG_TOGGLE_KEY, get_configured_key
 from core.ui.debug_hud import get_debug_hud
+from core.runtime.window_controller import finish_present
 
 
 class GameLoop:
@@ -46,8 +47,7 @@ class GameLoop:
         virtual_screen = getattr(app, "virtual_screen", None)
         if virtual_screen is not None:
             get_debug_hud().render(virtual_screen, app)
-        if app._present_virtual_screen() is not False:
-            pygame.display.flip()
+        finish_present(app._present_virtual_screen())
         app.clock.tick(GAME_FPS)
 
     def _handle_debug_shortcut(self, events) -> None:
@@ -98,15 +98,14 @@ class GameLoop:
         result = app.option_subsystem.handle_events(events)
         if result:
             app._handle_overlay_result(result)
-        if app.current_subsystem:
-            app.current_subsystem.render()
         if app.option_subsystem:
-            app.option_subsystem.render_overlay()
-            app._render_option_notice()
+            self._render_option()
+        elif app.current_subsystem:
+            app.current_subsystem.render()
 
     def _render_option(self) -> None:
         app = self.application
-        if app.current_subsystem:
+        if app.current_subsystem and not getattr(app.option_subsystem, "uses_snapshot", False):
             app.current_subsystem.render()
         app.option_subsystem.render_overlay()
         app._render_option_notice()
@@ -115,15 +114,14 @@ class GameLoop:
         app = self.application
         if not app._poll_option_shortcut(events):
             return False
-        if app.current_subsystem:
-            app.current_subsystem.render()
         if app.option_subsystem:
-            app.option_subsystem.render_overlay()
+            self._render_option()
+        elif app.current_subsystem:
+            app.current_subsystem.render()
         virtual_screen = getattr(app, "virtual_screen", None)
         if virtual_screen is not None:
             get_debug_hud().render(virtual_screen, app)
-        if app._present_virtual_screen() is not False:
-            pygame.display.flip()
+        finish_present(app._present_virtual_screen())
         app.clock.tick(GAME_FPS)
         return True
 

@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F501i HYPER ｜ 携帯ポーズ画面</title>
+<style>
+*{box-sizing:border-box}
+body{background:#131517;color:#eee;margin:0;min-height:100dvh;display:grid;place-content:center;font-family:"Yu Gothic UI",Meiryo,sans-serif}
+main{width:min(914px,98vw);padding:14px 10px}
+header,footer,section,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin-bottom:15px;font-size:13px}
+header b{letter-spacing:.12em;font-size:16px}
+small,.num{font:12px ui-monospace,Consolas,monospace;letter-spacing:.05em;color:#a4aaa7}
+small{margin-left:12px}
+#stage{display:block;width:min(640px,100%);height:auto;flex-shrink:0;cursor:crosshair;touch-action:manipulation;background:black}
+aside{width:236px;background:#202325;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:18px;align-self:stretch;border:1px solid #333638}
+#monitor{width:174px;height:168px;image-rendering:pixelated;box-shadow:0 0 0 5px #111514;background:#94aa89}
+.num{font-size:11px}
+.bar{width:100%}
+#mode{color:#b8dab3}
+button{color:#ebedee;background:#34383b;font:bold 13px Meiryo,sans-serif;border:1px solid #454a4d;border-radius:5px;min-height:36px;cursor:pointer;touch-action:manipulation;padding:0 10px}
+button:hover{background:#45494c}
+button:active,button.on{background:#b8dab3;color:#17201a}
+#pad{display:grid;grid-template-columns:repeat(3,54px);grid-template-rows:repeat(3,42px);gap:5px}
+[data-key=up],[data-key=down]{grid-column:2}
+[data-key=left]{grid-column:1}
+[data-key=ok]{border-color:#8eaf8a;color:#b8dab3}
+[data-key=ok].on{color:#17201a}
+.bar button{flex:1}
+footer{font-size:12px;line-height:1.9;color:#adb2b3;margin-top:12px;flex-wrap:wrap}
+@media(max-width:913px){
+ main{width:min(660px,100vw)}section{flex-wrap:wrap}aside{width:100%;flex-flow:row wrap;gap:15px;justify-content:center}
+ .bar{width:100%}footer{gap:1px}small{display:none}
+}
+</style>
+<main>
+  <header><b>F501i HYPER<small>携帯ポーズ画面</small></b><span class="num">640 × 480　/　RCA 4</span></header>
+  <section>
+    <canvas id="stage" width="640" height="480" aria-label="携帯電話の上下左右と中央のキーを押せます"></canvas>
+    <aside>
+      <div class="bar num"><span>LCD　87 × 84　/　2×</span><span id="mode">準備中</span></div>
+      <canvas id="monitor" width="87" height="84" aria-label="液晶のドットを2倍で表示"></canvas>
+      <div id="pad">
+        <button data-key="up" aria-label="上">▲</button>
+        <button data-key="left" aria-label="左">◀</button>
+        <button data-key="ok">決定</button>
+        <button data-key="right" aria-label="右">▶</button>
+        <button data-key="down" aria-label="下">▼</button>
+      </div>
+      <div class="bar"><button data-key="back">戻る</button><button id="motion">開閉</button><button id="replay">デモ</button></div>
+    </aside>
+  </section>
+  <footer><span>矢印で選択　Enter で決定　Esc・右クリックで戻る</span><span>操作すると手動に切り替わります。保存はこの画面内のみ。</span></footer>
+</main>
+<script>
+"use strict";
+/*program*/
+const pack = /*photos*/;
+const $ = id=>document.getElementById(id);
+const stage=$("stage"), screen2d=stage.getContext("2d",{alpha:false,willReadFrequently:true});
+const monitor2d=$("monitor").getContext("2d",{alpha:false});
+const {width:W,height:H}=pack;
+const dots=monitor2d.createImageData(W,H);
+const frames={}, addresses={};
+const buttons=[...document.querySelectorAll("[data-key]")];
+
+// Same 14-bit YCrCb coefficients, replicated edges and nearest-even rounding as Composite(4).
+const y=new Int16Array(648), cr=new Int16Array(648), cb=new Int16Array(648);
+function div16(x) { return (x+7+((x>>4)&1))>>4; }
+function chroma(p,i) {
+  return div16(4*p[i-4]+3*p[i-3]+3*p[i-2]+2*p[i-1]+p[i]+p[i+1]+p[i+2]+p[i+3]);
+}
+function rca(raw) {
+  const a=raw.data;
+  for(let row=0;row<480;row++){
+    const base=row*640*4;
+    for(let i=4,k=base;i<644;i++,k+=4){
+      const l=y[i]=(4899*a[k]+9617*a[k+1]+1868*a[k+2]+8192)>>14;
+      cr[i]=Math.min(127,((a[k]-l)*11682+8192)>>14);
+      cb[i]=Math.min(127,((a[k+2]-l)*9241+8192)>>14);
+    }
+    for(const p of [y,cr,cb]){p.fill(p[4],0,4);p.fill(p[643],644);}
+    for(let i=4,k=base;i<644;i++,k+=4){
+      const l=div16(y[i-2]+4*y[i-1]+6*y[i]+4*y[i+1]+y[i+2]);
+      const u=chroma(cr,i), v=chroma(cb,i);
+      a[k]=l+((22987*u+8192)>>14);
+      a[k+1]=l+((-11698*u-5636*v+8192)>>14);
+      a[k+2]=l+((29049*v+8192)>>14);
+    }
+  }
+}
+
+// Inverse projection at pixel centres, one small lookup per distinct camera angle.
+function addressMap({inverse:m,quad}) {
+  const idx=[];
+  const x=quad.map(p=>p[0]), y=quad.map(p=>p[1]);
+  for(let j=Math.max(0,Math.floor(Math.min(...y)));j<Math.min(480,Math.max(...y));j++){
+    for(let i=Math.max(0,Math.floor(Math.min(...x)));i<Math.min(640,Math.max(...x));i++){
+      const a=i+.5,b=j+.5,f=m[6]*a+m[7]*b+m[8];
+      const u=Math.floor((m[0]*a+m[1]*b+m[2])/f), v=Math.floor((m[3]*a+m[4]*b+m[5])/f);
+      if(u>=0 && u<W && v>=0 && v<H) idx.push((j*640+i)*4,v*W+u);
+    }
+  }
+  return new Int32Array(idx);
+}
+
+const poses=["room","rise1","rise2","rise3","rise4","idle"];
+const focus=[0,.14,.36,.68,.96,1];
+const blank=new Uint8Array(W*H);
+let lastPixels=null,lastShot="",offset=0;
+function paint(step,pose,dy,pixels) {
+  const name=step===5 ? pose : poses[step];
+  const signature=name+":"+dy;
+  if(lastShot===signature && lastPixels && !pixels.some((d,i)=>d!==lastPixels[i])) return false;
+  lastShot=signature;
+  lastPixels=pixels.slice();
+  offset=dy;
+  for(let i=0;i<pixels.length;i++){
+    const d=pixels[i], n=4*i;
+    dots.data[n]=d?17:151; dots.data[n+1]=d?27:176; dots.data[n+2]=d?19:136; dots.data[n+3]=255;
+  }
+  monitor2d.putImageData(dots,0,0);
+  if(step!==5) screen2d.drawImage(frames.room,0,0);
+  if(step>0){
+    screen2d.globalAlpha=focus[step];
+    screen2d.drawImage(frames.focus,0,0);
+    screen2d.globalAlpha=1;
+    screen2d.drawImage(frames[name],0,dy);
+  }
+  const img=screen2d.getImageData(0,0,640,480);
+  if(step>0){
+    const lut=addresses[poses[step]], data=img.data;
+    for(let i=0;i<lut.length;i+=2){
+      if(!pixels[lut[i+1]]) continue;
+      const k=lut[i]+dy*640*4;
+      data[k]=data[k]*.095+1; data[k+1]=data[k+1]*.12+3; data[k+2]=data[k+2]*.11+2;
+    }
+  }
+  rca(img);
+  screen2d.putImageData(img,0,0);
+  for(const b of buttons) b.classList.toggle("on",b.dataset.key===pose);
+  return true;
+}
+
+const script=[
+  [1520,"right"],[2260,"down"],[3090,"ok"],      // clock
+  [5730,"ok"],[6490,"left"],[7210,"ok"],         // schedule
+  [8260,"down"],[8910,"down"],[9910,"ok"],
+  [10600,"up"],[11300,"ok"],[12100,"down"],[12900,"ok"]
+];
+const duration=16800, motionDuration=2640;
+const stepMs=pack.photographic ? 120 : 100;
+const liftMs=pack.photographic ? 80 : 60;
+const releaseMs=pack.photographic ? 180 : 150;
+const pressMs=releaseMs+liftMs;
+let app,start,auto,queue,active,step,lastTime,shortLoop,hideAt;
+function reset(t,preview=false) {
+  app=menuProgram(pack);
+  start=t; lastTime=0; step=0;
+  shortLoop=preview;
+  hideAt=preview ? 1940 : 15900;
+  queue=preview ? [] : script.map(([at,key])=>({at,key}));
+  active=null; auto=true;
+  $("mode").textContent=preview?"開閉確認":"デモ再生";
+}
+function tick(t) {
+  lastTime=t;
+  if(auto && t>=hideAt) {
+    const elapsed=t-hideAt;
+    step=Math.max(0,4-Math.floor(elapsed/stepMs));
+  } else {
+    step=t<320?0:Math.min(5,1+Math.floor((t-320)/stepMs));
+  }
+  // Process even short taps between two paints, preserving the order of repeated keys.
+  while(queue.length && t>=queue[0].at+liftMs) {
+    active=queue.shift();
+    app.press(active.key,active.at+liftMs);
+  }
+  let pose="idle",dy=0;
+  if(active && t>=active.at+pressMs) active=null;
+  if(active && active.key!=="back") {
+    const age=t-active.at;
+    pose=age<releaseMs ? active.key : active.key+"-lift";
+    dy=age>=releaseMs ? 0 : pack.photographic || age<115 ? 3 : 1;
+  } else if(queue.length && queue[0].at<=t && queue[0].key!=="back") {
+    pose=queue[0].key+"-lift";
+  }
+  return paint(step,pose,dy,step<2 ? blank : app.draw(t));
+}
+function input(key) {
+  const now=performance.now();
+  if(auto) {
+    if(lastTime>=hideAt || step<5) {
+      reset(now-820);
+      tick(820);
+    }
+    queue=[]; auto=false;
+    $("mode").textContent="手動操作";
+  }
+  const previous=queue.at(-1)||active;
+  if(queue.length<5) queue.push({key,at:Math.max(now-start,previous ? previous.at+pressMs : 0)});
+}
+function animate(now) {
+  tick(Math.max(0,now-start));
+  if(auto && lastTime>=(shortLoop ? motionDuration : duration)) reset(now,shortLoop);
+  requestAnimationFrame(animate);
+}
+function bind() {
+  const keys={ArrowUp:"up",ArrowDown:"down",ArrowLeft:"left",ArrowRight:"right",Enter:"ok"," ":"ok",Escape:"back",Backspace:"back"};
+  window.addEventListener("keydown",e=>{
+    if(e.ctrlKey||e.altKey||e.metaKey||!Object.hasOwn(keys,e.key)) return;
+    if(e.target.tagName==="BUTTON" && e.target.matches(":focus-visible") && (e.key==="Enter"||e.key===" ")) return;
+    e.preventDefault();
+    if(!e.repeat || (e.key.startsWith("Arrow") && !queue.length)) input(keys[e.key]);
+  });
+  buttons.forEach(b=>b.onclick=()=>{b.blur();input(b.dataset.key);});
+  $("replay").onclick=()=>{$("replay").blur();reset(performance.now());};
+  $("motion").onclick=()=>{$("motion").blur();reset(performance.now(),true);};
+  stage.oncontextmenu=e=>{e.preventDefault();input("back");};
+  stage.onclick=e=>{
+    const rect=stage.getBoundingClientRect();
+    const x=(e.clientX-rect.left)*640/rect.width,y=(e.clientY-rect.top)*480/rect.height-offset;
+    if(y<241 || y>307 || x<275 || x>377) return;
+    input(x<306?"left":x>345?"right":y<264?"up":y>285?"down":"ok");
+  };
+}
+window.ready=Promise.all(Object.entries(pack.photos).map(async ([name,url])=>{
+  const img=new Image();
+  img.src=url;
+  await img.decode();
+  frames[name]=img;
+})).then(()=>{
+  for(const name of poses.slice(1)) addresses[name]=addressMap(pack.maps[name]);
+  reset(performance.now());
+  if(new URLSearchParams(location.search).has("capture")) {
+    window.capture={tick,duration,motionDuration,reset:preview=>reset(0,preview)};
+  } else {
+    bind();
+    requestAnimationFrame(animate);
+  }
+});
+</script>
+</html>

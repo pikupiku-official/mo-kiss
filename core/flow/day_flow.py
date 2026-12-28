@@ -149,6 +149,7 @@ class DayState:
     candidates: tuple[str, ...]
     queue: tuple[str, ...] | None = None
     position: int = 0
+    mixer_intro_seen: bool = False
 
     @property
     def current_event_id(self) -> str | None:
@@ -176,6 +177,7 @@ class DayFlow:
         return date(current["year"], current["month"], current["day"])
 
     def start_game(self):
+        self.state = None
         self._get_time_manager().set_game_date(self.schedule.start_date)
         self.open_day()
 
@@ -195,7 +197,8 @@ class DayFlow:
                 # each other during playback of this single selection.
                 if remaining and status.get(remaining[0], (True, False))[0]:
                     candidates.extend(remaining)
-        self.state = DayState(today, tuple(candidates))
+        seen = self.state.mixer_intro_seen if self.state else False
+        self.state = DayState(today, tuple(candidates), mixer_intro_seen=seen)
 
     def choices(self, state: DayState) -> tuple[tuple[tuple[str, str], ...], bool]:
         candidates = set(state.candidates)
@@ -256,6 +259,7 @@ class DayFlow:
         fixed = self.schedule.fixed_days.get(day)
         candidates = self._saved_ids(snapshot["candidates"], self.schedule.events)
         position = snapshot["position"]
+        seen = snapshot.get("mixer_intro_seen") is True
         if day < self.schedule.start_date or (fixed and candidates) or type(position) is not int:
             raise ValueError("予定のセーブデータを読み込めません")
         if any(not self.schedule.events[event_id].first_date <= day <= self.schedule.events[event_id].last_date
@@ -264,7 +268,7 @@ class DayFlow:
         if not playback:
             if snapshot["queue"] is not None or position != 0:
                 raise ValueError("予定選択画面のセーブデータを読み込めません")
-            return DayState(day, candidates)
+            return DayState(day, candidates, mixer_intro_seen=seen)
 
         queue = self._saved_ids(snapshot["queue"], fixed if fixed else candidates)
         if not 0 <= position < len(queue):
@@ -275,7 +279,7 @@ class DayFlow:
             checked = tuple(self.schedule.events[event_id].choice_id for event_id in queue)
             if set(queue) != set(self._selected_events(DayState(day, candidates), checked)):
                 raise ValueError("セーブデータの再生予定を復元できません")
-        return DayState(day, candidates, queue, position)
+        return DayState(day, candidates, queue, position, mixer_intro_seen=seen)
 
     @staticmethod
     def _saved_ids(value, allowed) -> tuple[str, ...]:

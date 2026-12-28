@@ -640,8 +640,7 @@ class BacklogManager:
             if "name_y" in item:
                 self._classic.draw_name(ink, speaker, name_y, name_color)
             self._classic.draw_line(ink, item["layout_line"], y, body_color, history=True,
-                                    narration=entry.get("monologue", speaker in MONOLOGUE_SPEAKERS)
-                                    or speaker == "選択")
+                                    choice=speaker == "選択")
         paint_ink(canvas.surface, ink)
         canvas.present()
 

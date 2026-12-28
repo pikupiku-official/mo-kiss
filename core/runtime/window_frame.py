@@ -5,10 +5,9 @@ from dataclasses import dataclass
 import pygame
 
 from core.ui.classic import system_pixel_font
+from core.runtime.native_window import caption_metrics
 
 
-FRAME_EDGE = 4
-TITLE_HEIGHT = 21
 CAPTION_FACE = (47, 52, 103)
 CAPTION_ACCENT = (172, 151, 199)
 FRAME_FACE = (195, 192, 192)
@@ -21,75 +20,87 @@ OUTLINE = (41, 42, 50)
 class WindowDrag:
     pointer: tuple[int, int]
     window: pygame.Rect
-    horizontal: int = 0
-    vertical: int = 0
 
 
 class GameWindowFrame:
-    def __init__(self, window, caption, pixel_size, art):
+    def __init__(self, window, caption, art, *, enter_fullscreen):
         self.window = window
-        self.minimum = self.outer_size(pixel_size)
-        self.title = system_pixel_font(12).render(caption, False, WHITE)
-        self.icon = None
+        self.enter_fullscreen = enter_fullscreen
+        self.caption = caption
+        self.original_icon = None
         if art.is_file():
             try:
-                self.icon = pygame.transform.scale(pygame.image.load(str(art)), (16, 16))
+                self.original_icon = pygame.image.load(str(art))
             except (OSError, pygame.error):
                 pass
+        self.metrics = None
+        self.refresh_metrics()
         self.active = True
-        self._restore_bounds = None
         self.pressed = None
         self.drag = None
 
-    @property
-    def maximized(self):
-        return self._restore_bounds is not None
-
     @staticmethod
-    def outer_size(pixel_size):
+    def _dimensions(metrics):
+        dpi, button = metrics
+        compact = button == round(14 * dpi / 96)
+        edge = round((4 if compact else 5) * dpi / 96)
+        gap = round((2 if compact else 4) * dpi / 96)
+        return edge, gap, button + 2 * gap
+
+    def refresh_metrics(self):
+        metrics = caption_metrics()
+        if self.metrics == metrics:
+            return False
+        self.metrics = metrics
+        dpi, self.button_size = metrics
+        self.edge, self.gap, self.title_height = self._dimensions(metrics)
+        self.compact = self.button_size == round(14 * dpi / 96)
+        self.button_width = round(16 * dpi / 96) if self.compact else self.button_size
+        font_size = round((12 if self.compact else 16) * dpi / 96)
+        self.title = system_pixel_font(font_size).render(self.caption, False, WHITE)
+        self.icon = None
+        if self.original_icon:
+            self.icon = pygame.transform.smoothscale(self.original_icon, (self.button_width,) * 2)
+        return True
+
+    @classmethod
+    def outer_size(cls, pixel_size, metrics=None):
         w, h = pixel_size
-        return w + 2 * FRAME_EDGE, h + 2 * FRAME_EDGE + TITLE_HEIGHT
+        edge, _, title = cls._dimensions(metrics or caption_metrics())
+        return w + 2 * edge, h + 2 * edge + title
 
-    @staticmethod
-    def client_rect(bounds):
+    def client_rect(self, bounds):
         return pygame.Rect(
-            FRAME_EDGE, FRAME_EDGE + TITLE_HEIGHT,
-            max(0, bounds.width - 2 * FRAME_EDGE),
-            max(0, bounds.height - 2 * FRAME_EDGE - TITLE_HEIGHT),
+            self.edge, self.edge + self.title_height,
+            max(0, bounds.width - 2 * self.edge),
+            max(0, bounds.height - 2 * self.edge - self.title_height),
         )
 
-    @staticmethod
-    def _caption_rect(bounds):
-        return pygame.Rect(FRAME_EDGE, FRAME_EDGE, bounds.width - 2 * FRAME_EDGE, TITLE_HEIGHT)
+    def _caption_rect(self, bounds):
+        return pygame.Rect(self.edge, self.edge, bounds.width - 2 * self.edge, self.title_height)
 
     def _buttons(self, bounds):
         bar = self._caption_rect(bounds)
-        size = 16
-        close = pygame.Rect(bar.right - 3 - size, bar.y + 2, size, size)
+        size = self.button_width
+        close = pygame.Rect(bar.right - self.gap - size, bar.y + self.gap, size, self.button_size)
         # The sizing buttons form a pair. Leave a gap before Close.
-        maximize = close.move(-size - 3, 0)
+        maximize = close.move(-size - self.gap, 0)
         minimize = maximize.move(-size, 0)
         return {"minimize": minimize, "maximize": maximize, "close": close}
 
-    @staticmethod
-    def _edges_at(pos, bounds):
-        x, y = pos
-        horizontal = -1 if x < FRAME_EDGE else int(x >= bounds.width - FRAME_EDGE)
-        vertical = -1 if y < FRAME_EDGE else int(y >= bounds.height - FRAME_EDGE)
-        return horizontal, vertical
+    def _hit(self, bounds, pos):
+        # Expand vertically into the empty margins. Never bridge the gap
+        # before Close, or steal clicks from the game.
+        if not 0 <= pos[1] < self.client_rect(bounds).top:
+            return None
+        for name, rect in self._buttons(bounds).items():
+            if rect.left <= pos[0] < rect.right:
+                return name
+        return None
 
     def cursor_at(self, pos, bounds, *, fullscreen):
-        if self.client_rect(bounds).collidepoint(pos):
+        if fullscreen or self.client_rect(bounds).collidepoint(pos):
             return None
-        if fullscreen or self.maximized:
-            return pygame.SYSTEM_CURSOR_ARROW
-        x, y = self._edges_at(pos, bounds)
-        if x and y:
-            return pygame.SYSTEM_CURSOR_SIZENWSE if x == y else pygame.SYSTEM_CURSOR_SIZENESW
-        if x:
-            return pygame.SYSTEM_CURSOR_SIZEWE
-        if y:
-            return pygame.SYSTEM_CURSOR_SIZENS
         return pygame.SYSTEM_CURSOR_ARROW
 
     def render(self, surface, *, fullscreen):
@@ -116,11 +127,11 @@ class GameWindowFrame:
         bar = self._caption_rect(bounds)
         pygame.draw.rect(surface, CAPTION_FACE if self.active else (97, 101, 119), bar)
         pygame.draw.line(surface, CAPTION_ACCENT, (bar.left, bar.bottom - 1), (bar.right - 1, bar.bottom - 1))
-        text_x = bar.left + 6
+        text_x = bar.left + 2 * self.gap
         if self.icon is not None:
-            surface.blit(self.icon, (text_x, bar.y + 3))
-            text_x += 22
-        surface.blit(self.title, (text_x, bar.y + 3))
+            surface.blit(self.icon, self.icon.get_rect(midleft=(text_x, bar.centery)))
+            text_x += self.button_width + 2 * self.gap
+        surface.blit(self.title, self.title.get_rect(midleft=(text_x, bar.centery)))
         for action, rect in self._buttons(bounds).items():
             self._button(surface, action, rect, disabled=fullscreen and action != "close")
 
@@ -137,59 +148,52 @@ class GameWindowFrame:
 
     def _button(self, surface, action, rect, *, disabled):
         pressed = self.pressed == action and not disabled
+        if self.compact and rect.height <= 18:
+            # One-pixel bevel, with the dark outline only on the far edges.
+            surface.fill(FRAME_FACE, rect)
+            x, y = rect.topleft
+            right, bottom = rect.right - 1, rect.bottom - 1
+            pygame.draw.lines(surface, SHADOW if pressed else WHITE, False,
+                              ((x, bottom), (x, y), (right, y)))
+            for i, shade in enumerate((OUTLINE, SHADOW)):
+                pygame.draw.lines(surface, WHITE if pressed else shade, False,
+                                  ((x+i, bottom-i), (right-i, bottom-i), (right-i, y+i)))
+            x, y = rect.centerx - 4 + int(pressed), rect.centery - 4 + int(pressed)
+            if action == "close":
+                for j in range(7):
+                    surface.fill(OUTLINE, (x+j, y+j, 2, 1))
+                    surface.fill(OUTLINE, (x+6-j, y+j, 2, 1))
+            elif action == "minimize":
+                surface.fill(OUTLINE, (x, y+6, 6, 2))
+            else:
+                pygame.draw.rect(surface, OUTLINE, (x-1, y, 9, 8), 1)
+                surface.fill(OUTLINE, (x, y+1, 8, 1))
+            return
         self._bevel(surface, rect, pressed=pressed)
         color = SHADOW if disabled else OUTLINE
         x, y = rect.centerx + int(pressed), rect.centery + int(pressed)
+        r = self.button_size // 4
+        stroke = max(2, self.button_size // 10)
         if action == "close":
-            pygame.draw.line(surface, color, (x - 3, y - 3), (x + 3, y + 3), 2)
-            pygame.draw.line(surface, color, (x - 3, y + 3), (x + 3, y - 3), 2)
+            for dx in range(1 - stroke, stroke):
+                for sign in (-1, 1):
+                    pygame.draw.line(surface, color, (x - r + dx, y - r * sign),
+                                     (x + r + dx, y + r * sign))
         elif action == "minimize":
-            pygame.draw.line(surface, color, (x - 4, y + 4), (x + 3, y + 4), 2)
-        elif self.maximized:
-            glyph = pygame.Rect(0, 0, 10, 8)
-            glyph.center = (x, y)
-            rear = pygame.Rect(glyph.right - 7, glyph.top, 7, 6)
-            front = pygame.Rect(glyph.left, glyph.bottom - 6, 7, 6)
-            for window in (rear, front):
-                pygame.draw.rect(surface, FRAME_FACE, window)
-                pygame.draw.rect(surface, color, window, 1)
-                pygame.draw.line(
-                    surface, color,
-                    (window.left + 1, window.top + 1), (window.right - 2, window.top + 1),
-                )
+            surface.fill(color, (x - r, y + r - stroke, 2*r, stroke + 1))
         else:
-            pygame.draw.rect(surface, color, (x - 4, y - 4, 9, 8), 1)
-            pygame.draw.line(surface, color, (x - 3, y - 3), (x + 3, y - 3))
+            pygame.draw.rect(surface, color, (x - r - 1, y - r, 2*r + 2, 2*r), stroke)
+            surface.fill(color, (x - r - 1, y - r + stroke, 2*r + 2, 1))
 
     def cancel_interaction(self):
         self.drag = self.pressed = None
 
-    def _begin_drag(self, horizontal=0, vertical=0):
-        self.drag = WindowDrag(self.window.pointer(), self.window.bounds(), horizontal, vertical)
-
     def _move_drag(self):
-        drag = self.drag
         x, y = self.window.pointer()
-        dx, dy = x - drag.pointer[0], y - drag.pointer[1]
-        if not (drag.horizontal or drag.vertical):
-            target = drag.window.move(dx, dy)
-        else:
-            w = max(self.minimum[0], drag.window.w + dx * drag.horizontal)
-            h = max(self.minimum[1], drag.window.h + dy * drag.vertical)
-            left = drag.window.right - w if drag.horizontal < 0 else drag.window.left
-            top = drag.window.bottom - h if drag.vertical < 0 else drag.window.top
-            target = pygame.Rect(left, top, w, h)
+        px, py = self.drag.pointer
+        target = self.drag.window.move(x - px, y - py)
         if target != self.window.bounds():
             self.window.move(target)
-
-    def _toggle_maximized(self):
-        if self.maximized:
-            self.window.move(self._restore_bounds)
-            self._restore_bounds = None
-        else:
-            restore = self.window.bounds()
-            self.window.move(self.window.monitor_bounds(work_area=True))
-            self._restore_bounds = restore
 
     def _activate(self, action, fullscreen):
         if action == "close":
@@ -198,7 +202,7 @@ class GameWindowFrame:
             if action == "minimize":
                 self.window.minimize()
             else:
-                self._toggle_maximized()
+                self.enter_fullscreen()
 
     def handle(self, event, bounds, *, fullscreen):
         if event.type == pygame.WINDOWFOCUSLOST:
@@ -217,9 +221,15 @@ class GameWindowFrame:
             else:
                 self.cancel_interaction()
             return True
-        if event.type not in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP) or event.button != 1:
+        if event.type == pygame.MOUSEWHEEL:
+            return not self.client_rect(bounds).collidepoint(pygame.mouse.get_pos())
+        if event.type == pygame.MOUSEMOTION:
+            return self.pressed is not None or not self.client_rect(bounds).collidepoint(event.pos)
+        if event.type not in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP):
             return False
-        hit = next((action for action, rect in self._buttons(bounds).items() if rect.collidepoint(event.pos)), None)
+        if event.button != 1:
+            return not self.client_rect(bounds).collidepoint(event.pos)
+        hit = self._hit(bounds, event.pos)
         if event.type == pygame.MOUSEBUTTONUP:
             pressed, drag = self.pressed, self.drag
             self.pressed = self.drag = None
@@ -234,13 +244,9 @@ class GameWindowFrame:
         if self._caption_rect(bounds).collidepoint(event.pos):
             if getattr(event, "clicks", 1) >= 2:
                 self._activate("maximize", fullscreen)
-            elif not (fullscreen or self.maximized):
-                self._begin_drag()
+            else:
+                self.drag = WindowDrag(self.window.pointer(), self.window.bounds())
             return True
         if not self.client_rect(bounds).collidepoint(event.pos):
-            if not (fullscreen or self.maximized):
-                horizontal, vertical = self._edges_at(event.pos, bounds)
-                if horizontal or vertical:
-                    self._begin_drag(horizontal, vertical)
             return True
         return False

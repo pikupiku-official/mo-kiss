@@ -15,6 +15,9 @@ class Composite:
             1: ([0, 1, 14, 1, 0], [0, 1, 2, 4, 5, 3, 1, 0, 0]),
             2: ([0, 2, 11, 3, 0], [1, 2, 3, 4, 3, 2, 1, 0, 0]),
             3: ([1, 3, 8, 3, 1], [2, 3, 4, 3, 2, 1, 1, 0, 0]),
+            # At 1:1 there is no desktop enlargement of the colour trail.
+            # Broaden chroma more than luma, without another filtering pass.
+            4: ([1, 4, 6, 4, 1], [4, 3, 3, 2, 1, 1, 1, 1, 0]),
         }[level]
         if self._opencv is None:
             self.y = luma
@@ -34,7 +37,11 @@ class Composite:
         if (frame.get_size() != (640, 480) or frame.get_pitch() != 2560
                 or frame.get_masks() != (0xff0000, 0xff00, 0xff, 0)):
             raise ValueError("Expected opaque 640x480 BGRX surface")
-        raw = np.frombuffer(frame.get_view('0'), np.uint8).reshape(480,640,4)
+        self.apply_bgrx(frame.get_view('0'))
+
+    def apply_bgrx(self, buffer):
+        """Filter a packed 640x480 opaque BGRX frame in place (pygame or Qt)."""
+        raw = np.frombuffer(buffer, np.uint8).reshape(480,640,4)
         cv2 = self._opencv
         if cv2 is None:
             # Filtering is horizontal only. Reuse unchanged scanlines during
