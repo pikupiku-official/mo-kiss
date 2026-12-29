@@ -7,20 +7,20 @@ from ctypes import wintypes
 import pygame
 
 
-def _caption_height(dpi, system_height, diagonal=0):
-    # Physical panel size matters even when both displays run at 100%.
+def _caption_dpi(dpi, diagonal=0):
+    # Give small panels a modest boost, proportional to the fixed 640x480 game.
     if 0 < diagonal <= 18.5 or (not diagonal and dpi > 96):
-        return system_height
-    return round(14 * dpi / 96)
+        return 120
+    return dpi
 
 
-def caption_metrics():
-    """Return the active screen's DPI and caption-button height."""
+def caption_dpi():
+    """Return the effective scale for the game window frame in DPI."""
     if not pygame.display.get_surface() or pygame.display.get_driver() != "windows":
-        return 96, 14
+        return 96
     user = ctypes.windll.user32
     if not hasattr(user, "GetDpiForWindow"):
-        return 96, 14
+        return 96
     hwnd = wintypes.HWND(pygame.display.get_wm_info()["window"])
     dpi = user.GetDpiForWindow(hwnd) or 96
     from PyQt5.QtWidgets import QApplication
@@ -38,7 +38,7 @@ def caption_metrics():
                     if size.width() > 0 and size.height() > 0:
                         diagonal = math.hypot(size.width(), size.height()) / 25.4
                     break
-    return dpi, _caption_height(dpi, max(22, user.GetSystemMetricsForDpi(31, dpi)), diagonal)
+    return _caption_dpi(dpi, diagonal)
 
 
 class _MonitorInfo(ctypes.Structure):

@@ -61,7 +61,7 @@ from core.ui.option_subsystem import OptionSubsystem
 from core.services.save_manager import get_save_manager
 from core.services.settings_manager import get_settings_manager
 from core.ui.loading_screen import (
-    event_loading_label, loading_progress, report_loading_progress, resume_loading_label,
+    event_loading_label, loading_progress, report_loading_progress, resume_loading_label, silent_loading,
 )
 from core.flow.scene_manager import SceneManager
 from core.runtime.window_controller import WindowController
@@ -93,8 +93,6 @@ class GameApplication:
         self.slot_screen = None
         self._option_snapshot = None
         self._paused_hud = None
-        self._option_notice = ""
-        self._option_notice_until_ms = 0
 
         self.event_progress = EventProgress()
         if day_schedule is None:
@@ -259,6 +257,8 @@ class GameApplication:
                 self.virtual_screen,
                 pixel_size=CLASSIC_SIZE,
             )
+        slots = self.slot_screen or (self.current_subsystem if self.current_mode == "load" else None)
+        self.window_controller.scene_pointer = slots.pointer if slots else None
         advance_blocked = getattr(self.current_subsystem, "advance_blocked", None)
         self.window_controller.set_pointer_blocked(
             advance_blocked is not None
@@ -389,6 +389,8 @@ class GameApplication:
         if getattr(self, "_paused_hud", None) is not None:
             self._paused_hud.resume()
             self._paused_hud = None
+        if self.slot_screen:
+            self.slot_screen.cleanup()
         self.option_subsystem = None
         self.slot_screen = None
         self._option_snapshot = None
@@ -398,84 +400,81 @@ class GameApplication:
         """Open the reusable manual-slot selector above OPTION."""
         if not self._can_manage_slots():
             return
+        day = self.day_flow.state
+        state = getattr(self.current_subsystem, "game_state", None) or {}
+        # Only count completed lines. E000 identifies the employer after the mail.
+        steps = (state.get("ir_data") or {}).get("steps", ())
+        seen = day.date > self.day_flow.schedule.start_date or any(
+            "NECの技術者" in (step.get("text") or {}).get("body", "")
+            for step in steps[:max(0, state.get("ir_step_index", 0))]
+        )
         self.slot_screen = SaveSlotScreen(
             self.screen,
             mode=mode,
             cancel_action="cancel_slot",
+            day_state=day,
+            clock_text=self.day_flow.schedule.clock_text(day.current_event_id) if day.current_event_id else "",
+            read_mail=seen,
+            bgm=state.get("bgm_manager"),
+            scene_sounds=(
+                getattr(state.get("se_manager"), "current_sound", None),
+                getattr(state.get("rain_manager"), "sound", None),
+            ),
             save_callback=self._save_manual_slot if mode == "save" else None,
             load_callback=self._load_manual_slot if mode == "load" else None,
             access_error=self._get_session_flow().slot_access_error,
         )
+        self.slot_screen.on_enter()
 
     def _can_manage_slots(self):
         return self.day_flow.state is not None and self.current_mode in {"day_schedule", "dialogue"}
 
     @contextmanager
-    def _slot_feedback(self, message=None):
+    def _slot_io(self, *, restoring=False):
         controller = getattr(self, "window_controller", None)
         if controller is None:
             yield
             return
-        with controller.loading_pointer():
-            if message is not None:
-                # Finish the atomic slot transaction before honouring Close.
-                with loading_progress(
-                    message, self.virtual_screen, present=self._present_virtual_screen,
-                    initial_percent=None, service_window=lambda: self._service_loading_window(cancellable=False),
-                ):
-                    yield
-            else:
-                with loading_progress(
+        if restoring:
+            # The FDD cut and blackout have finished. Show real asset progress.
+            with (
+                controller.loading_pointer(),
+                loading_progress(
                     resume_loading_label, self.virtual_screen, present=self._present_virtual_screen,
                     service_window=self._service_loading_window,
-                ):
-                    yield
+                ),
+            ):
+                yield
+            return
+
+        # Keep the drive visible until the atomic slot transaction finishes.
+        def service():
+            self._service_loading_window(cancellable=False)
+
+        with silent_loading(service):
+            yield
+            service()
 
     def _save_manual_slot(self, slot_name: str) -> bool:
-        with self._slot_feedback("セーブ中・・・"):
+        with self._slot_io():
             return self._get_session_flow().save_manual_slot(
-                slot_name,
-                thumbnail_surface=self._option_snapshot,
+                slot_name, thumbnail_surface=self._option_snapshot,
             )
 
     def _load_manual_slot(self, slot_name: str) -> bool:
-        with self._slot_feedback("セーブデータを読み込み中・・・"):
+        with self._slot_io():
             loaded = self._get_session_flow().load_manual_slot(slot_name)
         return loaded and self.running
 
     def _handle_slot_result(self, result: str):
         if result == "cancel_slot":
+            self.slot_screen.cleanup()
             self.slot_screen = None
-            return
-        if result == "quit":
+        elif result == "quit":
             self.running = False
-            return
-        if result.startswith("save_complete:"):
-            slot_name = result.split(":", 1)[1]
-            slot_number = slot_name.rsplit("_", 1)[-1]
-            self.slot_screen = None
-            self._option_notice = f"スロット{slot_number}に保存しました"
-            self._option_notice_until_ms = pygame.time.get_ticks() + 1800
-            return
-        if result.startswith("load_complete:"):
+        elif result.startswith("load_complete:"):
             self.hide_option()
             self._get_game_flow().resume_loaded_game()
-
-    def _render_option_notice(self):
-        if not self._option_notice:
-            return
-        if pygame.time.get_ticks() >= self._option_notice_until_ms:
-            self._option_notice = ""
-            return
-        from core.ui.classic import system_pixel_font
-        font = system_pixel_font(36)
-        text = font.render(self._option_notice, True, (255, 255, 255))
-        padding = 24
-        rect = text.get_rect(center=(self.screen.get_width() // 2, 80))
-        panel = rect.inflate(padding * 2, padding)
-        pygame.draw.rect(self.screen, (20, 20, 28), panel, border_radius=8)
-        pygame.draw.rect(self.screen, (210, 210, 235), panel, 2, border_radius=8)
-        self.screen.blit(text, rect)
 
     def _handle_overlay_result(self, result: str):
         """Compatibility delegate for modal actions."""
@@ -486,6 +485,8 @@ class GameApplication:
         self._get_game_flow().resume_loaded_game()
 
     def _poll_option_shortcut(self, events) -> bool:
+        if self.current_mode == "load":
+            return False
         if self.option_subsystem is not None:
             return self.option_subsystem.poll_option_shortcut(events)
         keys = (pygame.K_F6, pygame.K_ESCAPE) if self.current_mode == "title" else (pygame.K_F6,)
@@ -545,7 +546,7 @@ class GameApplication:
     def resume_loaded_state(self):
         """Compatibility delegate for restoring a loaded semantic snapshot."""
         try:
-            with self._slot_feedback():
+            with self._slot_io(restoring=True):
                 self._get_session_flow().resume_loaded_state()
         except _LoadingClosed:
             return
@@ -615,6 +616,10 @@ class GameApplication:
 
         print('🎯 メインゲームループ開始（タイトル → メインメニュー → ゲーム）')
         finished = GameLoop(self, dialogue_type=DialogueSubsystem).run()
+        if self.slot_screen:
+            self.slot_screen.cleanup()
+        if self.current_mode == "load":
+            self.current_subsystem.cleanup()
         if isinstance(self.current_subsystem, DayScheduleScreen):
             self.current_subsystem.cleanup()
         if finished:

@@ -6,6 +6,9 @@ import pytest
 from core.ui.option_subsystem import OptionAction, OptionSubsystem
 from core.ui.phone_overlay import PhoneOverlay
 from core.ui import phone_background
+from core.ui.ballerburg import Ballerburg
+from core.ui.phone_overlay import GAME_CODE
+from core.ui.mystery_house import MysteryHouse
 
 
 @pytest.fixture
@@ -20,6 +23,128 @@ def phone(monkeypatch):
 
 def key(code):
     return pg.event.Event(pg.KEYDOWN, key=code)
+
+
+def test_mystery_house_short_edition(phone, monkeypatch):
+    ticks, option = phone
+    ticks[0] += 480
+    tones = []
+    monkeypatch.setattr("core.ui.phone_overlay.beep", tones.append)
+    option.handle_events([key(k) for k in GAME_CODE])
+    option.handle_events([key(pg.K_UP), key(pg.K_RETURN)])
+    assert tones == ["unlock", "key", "ok"]
+    game = option.overlay.game
+    assert isinstance(game, MysteryHouse)
+    option.render_overlay()
+    assert option.overlay._lcd()[:, 14:69].any()
+
+    def follow(route):
+        for target in route.split():
+            index = next(i for i, action in enumerate(game.actions) if action[1] == target)
+            for _ in range((index - game.index) % len(game.actions)):
+                option.handle_events([key(pg.K_RIGHT)])
+            option.handle_events([key(pg.K_RETURN)])
+            option.overlay._lcd()
+
+    follow("porch letter hall dining fire")
+    assert game.room == "dining" and game.message
+    follow("hall kitchen +matches hall dining fire rug")
+    assert game.room == "burn"
+    follow("yard")
+    assert not game.items
+    follow("porch hall kitchen +matches +knife +water hall dining fire rug +small")
+    follow("landing bath +towel landing study switch passage cellar +key brick hole +gems")
+    follow("tree scope +trap tree hole cellar passage landing attic store +gun attic tower safe")
+    follow("attic landing hall exit win")
+    assert game.room == "win"
+    option.render_overlay()
+    option.handle_events([key(pg.K_ESCAPE)])
+    assert tones[-1] == "back" and option.overlay.game is None
+
+
+def test_ballerburg_match_and_exit(phone):
+    ticks, option = phone
+    ticks[0] += 480
+    overlay = option.overlay
+    option.handle_events([key(k) for k in GAME_CODE])
+    option.render_overlay()
+    option.handle_events([key(pg.K_RETURN)])
+    game = overlay.game
+    assert isinstance(game, Ballerburg)
+    game.wind = 0
+    game.rng.seed(1)
+    option.handle_events([key(pg.K_UP), key(pg.K_LEFT), key(pg.K_RETURN)])
+    assert (game.angle, game.powder) == (46, 11)
+    option.handle_events([key(pg.K_LEFT)])
+    assert game.powder == 11
+    ticks[0] += 400
+    option.render_overlay()
+    assert game.frame > 0
+    ticks[0] += 5000
+    option.render_overlay()
+    assert game.hp == [2, 1]
+    ticks[0] += 800
+    option.render_overlay()
+    assert game.cpu and game.path
+    ticks[0] += 5000
+    option.render_overlay()
+    ticks[0] += 800
+    option.render_overlay()
+    assert not game.cpu and not game.path
+    option.handle_events([key(pg.K_RETURN)])
+    ticks[0] += 5000
+    option.render_overlay()
+    assert game.hp[1] == 0
+    option.handle_events([key(pg.K_RETURN)])
+    assert overlay.game.hp == [2, 2]
+    option.handle_events([key(pg.K_ESCAPE)])
+    assert overlay.game is None and overlay.game_index == 0
+    option.handle_events([key(pg.K_ESCAPE)])
+    assert overlay.game_index is None and not overlay.is_closing
+
+
+def test_ballerburg_wind_and_mountain():
+    game = Ballerburg()
+    game.wind = -25
+    assert game._trajectory(45, 12)[1]
+    game.wind = 25
+    assert not game._trajectory(45, 12)[1]
+    path, hit = game._trajectory(10, 12)
+    assert not hit and 25 < path[-1][0] < 56
+
+
+def test_phone_hidden_puzzle(phone):
+    ticks, option = phone
+    ticks[0] += 480
+    overlay = option.overlay
+    menu = overlay._lcd()
+    code = [pg.K_UP, pg.K_UP, pg.K_DOWN, pg.K_DOWN, pg.K_LEFT, pg.K_RIGHT,
+            pg.K_LEFT, pg.K_RIGHT, pg.K_b, pg.K_a]
+    option.handle_events([key(k) for k in code[:-1]] + [key(pg.K_b)])
+    assert overlay.game is None
+    for k in code:
+        ticks[0] += 40
+        assert option.handle_events([key(k)]) is None
+    assert overlay.game_index == 0
+    option.handle_events([key(pg.K_DOWN), key(pg.K_RETURN)])
+    puzzle = overlay.game
+    assert not puzzle.solved and sorted(puzzle.tiles) == list(range(16))
+    assert np.array_equal(menu[:, :14], overlay._lcd()[:, :14])
+    assert np.array_equal(menu[:, 98:], overlay._lcd()[:, 98:])
+    option.render_overlay()
+    puzzle.tiles = [*range(1, 13), 0, 13, 14, 15]
+    option.handle_events([key(pg.K_LEFT), key(pg.K_DOWN)])
+    assert puzzle.moves == 0
+    option.handle_events([key(pg.K_RIGHT) for _ in range(3)])
+    option.render_overlay()
+    assert puzzle.solved and puzzle.moves == 3
+    option.handle_events([key(pg.K_LEFT)])
+    assert puzzle.solved
+    option.handle_events([key(pg.K_RETURN)])
+    assert not overlay.game.solved and overlay.game.moves == 0
+    option.handle_events([key(pg.K_ESCAPE)])
+    assert overlay.game is None and not overlay.is_closing
+    assert option._held_direction_key is None
 
 
 def test_period_exposure_mesh_and_depth():

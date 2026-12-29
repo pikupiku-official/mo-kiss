@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>通学路①　480pと960pの比較</title>
+<style>
+:root{color-scheme:dark;--paper:#eeeae0;--dim:#b5bab9;--gold:#ffd18a;--line:#414547}
+*{box-sizing:border-box}body{margin:0;background:#141719;color:var(--paper);font:15px/1.6 system-ui,"Yu Gothic",sans-serif}
+main{max-width:1340px;margin:auto;padding:24px 22px}header,nav,.group,figcaption,footer{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header{justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:14px}h1{margin:0;font-size:22px;letter-spacing:.035em}
+small,footer,p{color:var(--dim);font-size:14px}a{color:var(--gold)}nav{gap:14px;margin:18px 0 12px}nav label{color:var(--dim)}
+button,select{font:inherit;padding:6px 10px;background:#24292c;border:1px solid var(--line);border-radius:5px;cursor:pointer}button:hover,select:hover{border-color:var(--gold)}button[aria-pressed=true]{color:#202326;background:var(--gold);border-color:var(--gold)}
+.group{gap:5px}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+figure{margin:0;min-width:0}figcaption{padding:6px 0 8px;justify-content:space-between;font-variant-numeric:tabular-nums}
+b{font-size:16px}b span{color:var(--gold);margin-right:8px}canvas{display:block;width:100%;height:auto;background:#0e1011;image-rendering:pixelated}
+p{margin:10px 0}.controls{margin:13px 0 4px}footer{border-top:1px solid var(--line);margin-top:16px;padding-top:14px;justify-content:space-between}
+@media(max-width:850px){.pair{grid-template-columns:1fr;gap:8px}main{padding:12px}nav{gap:8px}button,select{font-size:14px}}
+</style>
+<main>
+<header><h1>通学路①　480pと960pの比較</h1><small>E001　国分寺本町一丁目　／　1999年・朝</small></header>
+<nav>
+<label>比べる条件　<select id="mode">
+<option value="both">入力・合成を両方変える</option>
+<option value="input">生成への入力だけ変える</option>
+<option value="work">合成の解像度だけ変える</option>
+<option value="original">原版と1999年版</option>
+</select></label>
+<label id="fixed" hidden><span id="parameter"></span>　<select id="constant"><option value="480">480p</option><option value="960" selected>960p</option></select></label>
+<label>表示　<select id="stage">
+<option value="rca3">RCA 3　拡大時</option><option value="rca4">RCA 4　等倍時</option>
+<option value="480">480p　減色後</option><option value="master">劣化加工前</option>
+<option value="gen">生成直後　全画面</option>
+</select></label>
+</nav>
+<div class="group controls" id="area">
+<button data-key="all">全景</button><button data-key="details">3か所を拡大</button><button data-key="signal">信号と交差点名</button><button data-key="post">ポスター</button><button data-key="vend">自販機</button><button data-key="wire">電線と建物</button>
+</div>
+<div class="pair">
+<figure><figcaption><b><span>A</span><strong id="left"></strong></b><a id="fileA">画像を開く ↗</a></figcaption><canvas width="640" height="480"></canvas></figure>
+<figure><figcaption><b><span>B</span><strong id="right"></strong></b><a id="fileB">画像を開く ↗</a></figcaption><canvas width="640" height="480"></canvas></figure>
+</div>
+<p id="hint"></p>
+<footer><span>同一の指示・資料で入力ごとに1回生成。原版の文字と道路は共通のマスクで維持。</span><div><a href="README.md">条件と結果</a>　<a href="prompt.txt">生成指示</a>　<a href="../../../images/BG/通学路①.JPG">撮影原版</a></div></footer>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+const areas={all:[0,0,640,480],signal:[246,0,160,120],post:[115,184,160,120],vend:[480,132,160,120],wire:[357,0,160,120]}
+let area='all', revision=0
+function draw(canvas,image) {
+  const ctx=canvas.getContext('2d')
+  const k=image.width/640
+  ctx.imageSmoothingEnabled=k>1 && area==='all'
+  ctx.imageSmoothingQuality='high'
+  const drawRect=(x,y,w,h,dy,dh)=>ctx.drawImage(image,x*k,y*k,w*k,h*k,0,dy,640,dh)
+  if(area==='details'){
+    drawRect(246,6,160,54,0,216)
+    ctx.drawImage(image,157*k,215*k,80*k,65*k,0,220,320,260)
+    ctx.drawImage(image,560*k,162*k,80*k,65*k,320,220,320,260)
+    ctx.fillStyle='#161719';ctx.fillRect(0,216,640,4);ctx.fillRect(318,220,4,260)
+  } else drawRect(...areas[area],0,480)
+}
+async function update(){
+  const rev=++revision, mode=el('mode').value, s=el('stage').value, k=+el('constant').value
+  el('fixed').hidden=mode==='both'
+  el('parameter').textContent={input:'合成',work:'生成への入力',original:'1999年版の入力・合成'}[mode]||''
+  const configs={both:[[480,480],[960,960]],work:[[k,480],[k,960]],input:[[480,k],[960,k]],original:[[0,0],[k,k]]}[mode]
+  const hint={both:'通常の比較。生成ごとの違いも含む。',work:'同じ生成素材を使用。原版の縮小と合成の解像度だけが変わる。',input:'合成の解像度を固定。生成に渡した写真と、生成時のばらつきによる差が残る。',original:'原版側はロケ写真から直接出力。生成直後と劣化加工前の比較では縮小した原版を表示。'}
+  el('hint').textContent=s==='gen'&&mode==='work'?'合成前なので、左右は同じ生成画像。':hint[mode]
+  document.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.key===area))
+  await Promise.all(configs.map(async ([i,w],index)=>{
+    const link=el(index?'fileB':'fileA'), text=el(index?'right':'left')
+    text.textContent=i?(s==='gen'?'入力 '+i+'p　生成直後':'入力 '+i+'p　合成 '+w+'p'):'撮影原版'
+    const file=i?(s==='gen'?'gen-'+i:i+'-'+w+'-'+s):(['gen','master'].includes(s)?'in-'+k:'original-'+s)
+    link.href=file+'.png'
+    const image=new Image(); image.src=link.href; await image.decode()
+    if(rev===revision)draw(document.querySelectorAll('canvas')[index],image)
+  }))
+  if(rev===revision)document.body.dataset.done=rev
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>{area=b.dataset.key;update()})
+document.querySelectorAll('select').forEach(s=>s.onchange=update)
+update()
+</script></html>

@@ -45,7 +45,8 @@ class GameLoop:
             self._run_subsystem_frame(events)
 
         virtual_screen = getattr(app, "virtual_screen", None)
-        if virtual_screen is not None:
+        slots = getattr(app, "slot_screen", None) or app.current_subsystem
+        if virtual_screen is not None and getattr(slots, "phase", None) not in ("inserting", "access", "black"):
             get_debug_hud().render(virtual_screen, app)
         finish_present(app._present_virtual_screen())
         app.clock.tick(GAME_FPS)
@@ -108,7 +109,6 @@ class GameLoop:
         if app.current_subsystem and not getattr(app.option_subsystem, "uses_snapshot", False):
             app.current_subsystem.render()
         app.option_subsystem.render_overlay()
-        app._render_option_notice()
 
     def _run_option_shortcut_frame(self, events) -> bool:
         app = self.application

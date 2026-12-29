@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E000・E001｜1999年の背景確認</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin:0 auto; max-width:1250px; padding:32px clamp(14px,4vw,50px) 60px;
+    background:#f5f3ec; color:#212e33; font:15px/1.75 system-ui,sans-serif }
+  h1,h2,h3,p,figure { margin:0 }
+  h1 { font-size:clamp(25px,4vw,39px); line-height:1.4; margin:5px 0 10px }
+  h2 { margin:28px 0 12px; font-size:21px; border-bottom:2px solid; padding-bottom:5px }
+  h3 { font-size:17px; line-height:1.45; margin:5px 0 7px; overflow-wrap:anywhere }
+  a { color:#115a68; text-underline-offset:3px }
+  header p,footer { max-width:76ch }
+  small,figcaption,footer { font-size:13px; color:#4d5e60 }
+  nav { display:flex; gap:7px; flex-wrap:wrap; margin:22px 0 10px }
+  button { font:inherit; font-weight:600; cursor:pointer; color:inherit; border:1px solid #bdc6c3;
+    padding:6px 14px; border-radius:5px; background:transparent }
+  button[aria-pressed=true] { background:#20393b; border-color:#20393b; color:white }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr)); gap:16px }
+  article { background:white; border:1px solid #d8d8ce; border-radius:7px; padding:15px; min-width:0 }
+  .pair { display:grid; grid-template-columns:1fr 1fr; gap:12px }
+  img { width:100%; aspect-ratio:4/3; object-fit:contain; display:block; background:#172123; border-radius:3px }
+  figcaption { margin:4px 0 }
+  .meta { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:7px }
+  strong { background:#e4ece4; color:#305239; font-size:13px; padding:1px 8px; border-radius:3px }
+  [data-kind="今回の加工"] strong { background:#ffe6d4; color:#8c3614 }
+  [data-kind="写真差し替え"] strong { background:#f8dce0; color:#8a2938 }
+  [data-kind="以前の加工"] strong { background:#e1ecf6; color:#235477 }
+  .note { margin-top:7px; font-size:14px }
+  .wide { grid-column:1/-1; display:grid; gap:20px; grid-template-columns:1.3fr 1fr; align-items:center }
+  footer { margin-top:34px }
+  #modes { margin:12px 0; font-weight:600 }
+  select { font:inherit; padding:5px; color:inherit; background:white; border:1px solid #bdc6c3; border-radius:4px }
+  @media(min-width:1000px) { .wide{grid-template-columns:2fr 1fr} }
+  @media(max-width:760px) { .wide { display:block } .wide .pair { margin-bottom:12px } }
+  [hidden] { display:none }
+</style>
+<header id="top">
+  <small>モーキス　／　背景制作　　1999年6月</small>
+  <h1>E000・E001　1999年版の背景比較</h1>
+  <p>ベルリンの写真4枚を差し替え、車窓⑥・車窓⑦・国分寺駅の通路・通学路②を加工。</p>
+  <nav aria-label="判定で絞り込み"></nav>
+  <div id="modes" hidden>今回の8枚を比較　<select aria-label="背景の表示"><option value="">素材全体</option><option value="3">台本の配置・RCA 3</option><option value="4">台本の配置・RCA 4</option></select></div>
+  <small>台本の初出順。写真を押すと拡大。試写は背景のみで、会話や立ち絵は含まない。<a href="../demo/bg1999/e000-e001/README.md">出典と制作メモ</a></small>
+</header>
+<main></main>
+<footer>
+  <h2>判定の範囲</h2>
+  <p><a href="../events/E000.ks">E000.ks</a> と <a href="../events/E001.ks">E001.ks</a> の bg_show・bg にある空でない背景名を集計。別台本の E001S と AforFLD.E001 は対象外。年代の手掛かりが480pで目立たないものは「加工不要」とした。建物すべての竣工年や、既存の資料写真の利用許諾は未確認。</p>
+  <p class="note">ベルリンの採用写真は、最初の3枚が Vietinghoff の <a href="https://creativecommons.org/publicdomain/zero/1.0/deed.ja">CC0</a> 連作。ファイル名は1989年11月10日を示し、Commonsの日付欄は2025年のデジタル化時刻と一致する。4枚目は撮影者が全世界でパブリックドメインに指定した写真。</p>
+  <p class="note"><a href="背景の1999年化.md">制作手順</a>　／　<a href="480p背景と映像出力.md">本編での読み込み順</a>　／　<a href="#top">先頭へ戻る</a></p>
+</footer>
+<script>
+const edit = '今回の加工', swap = '写真差し替え', keep = '加工不要', done = '以前の加工'
+const commons = 'https://commons.wikimedia.org/wiki/File:'
+const wall = n => 'Berlin-Mauerfall-' + n + '-10-November-1989.jpg'
+const shots = [
+  ['17','ベルリンの壁崩壊.jpg',swap,'壁の上から赤い服の人を引き上げる。主人公が覚えている「よじ登る」動きを見せる。',wall(2)],
+  ['22','ベルリンの壁破壊.jpg',swap,'壁に当たるつるはしの先端。元の縦位置を生かして画面左に置く。',wall(3)],
+  ['25','berline wall demolished.jpg',swap,'壁の上から見下ろす構図。冒頭とは逆の視点で、手を取り合う人々を見せる。',wall(1)],
+  ['29','ベルリンの壁1999.jpg',swap,'旧素材の幕は<a href="https://www.tagesspiegel.de/berlin/alex-poster-erinnert-an-die-demonstration-vom-4-11-1989-621346.html">1999年10月に掲出</a>。6月の課題に合わせ、前年7月11日のラブパレード（Ago76）を縦に切り出した。','Berlino_Love_Parade_1998.jpg'],
+  ['36','hiroshima.jpg',keep,'核戦争への不安を語る箇所の歴史資料。焼け跡とドームを残す。写真の出典・利用条件は公開前に別途確認。'],
+  ['43・89・118','home03.JPG',keep,'課題とメールを読むブラウン管の寄り。湾曲した画面と太い枠が時代に合う。'],
+  ['62・108','改home01.png',keep,'ブラウン管、セガサターンの箱、ゲーム機が見える。台本が指定するのは「改」付きの素材。'],
+  ['74','ベランダ.jpg',keep,'夜景。遠くの建物や灯りから年代を特定しにくく、手前の家並みもそのまま使える。'],
+  ['128','彗星接近.png',keep,'作中の英文記事。古いブラウザ風のツールバーとぼけた画面に現代のUIは目立たない。']
+]
+const commute = [
+  ['12','車窓①.jpg',keep,'住宅の屋根と緑が中心。遠景の建物や窓の反射に明確な年代表示はない。'],
+  ['17','車窓②.jpg',keep,'住宅とフェンスの流れ。手前の映り込みや走行ぶれを残す。'],
+  ['20','車窓テニス.jpg',keep,'青地に黄文字の看板。設置年は未確認だが、読める範囲に現代特有の表記はない。'],
+  ['22','車窓線路.jpg',keep,'架線、樹木、擁壁。線路越しの反射と斜めの線を維持。'],
+  ['26','車窓③.jpg',keep,'橋に入る直前。奥の集合住宅や通信設備は小さく、年式を読み取れない。'],
+  ['28','車窓④.jpg',keep,'同じ橋の下。③とつながる法面、配管、機器箱を維持。'],
+  ['30','車窓⑤.jpg',keep,'緑の法面と集合住宅。建物の竣工年は未確認。短い連続カットでは年代差が目立たない。'],
+  ['33','車窓⑥.jpg',edit,'柱の<a href="https://www.seiburailway.jp/railway/station/kokubunji/">駅番号</a>らしき緑の枠だけを除去。縦書きの駅名、黄色いモナコの広告、窓の反射とブレは原版のまま。'],
+  ['36','車窓⑦.jpg',edit,'ホームドアと壁面アートを撤去。柱の駅番号を外し、駅名のぼけを保った。奥の広告と自販機の商品窓は原版を使用。'],
+  ['50','国分寺駅構内.jpg',done,'オレンジの201系と駅名標を反映済み。<a href="../demo/bg1999/README.md">制作メモ</a>'],
+  ['65','混んでいる国分寺駅改札内.JPG',edit,'DSCN3811の乗客と画角を維持。服を調整し、自販機、傘レンタル、柱の広告などを撤去。配管、機器、7番線案内は撮影時のまま。<a href="../demo/bg1999/gate/README.md">制作メモ</a>'],
+  ['79・98・153・297','通学路①.JPG',done,'信号、自販機、赤い初代トゥデイを反映済み。153行の bg 指定も同じ背景。<a href="../demo/bg1999/route01/README.md">制作メモ</a>'],
+  ['86・138','通学路②.JPG',edit,'日本信号の電球式を参考に、歩行者信号の筐体・レンズと上下の支持腕を再現。現地の機種は推定。植え込み脇の青い車は除去し、遠景の料金看板は原版に戻した。'],
+  ['289','通学路③.JPG',done,'GX81、信号、バス停を反映済み。<a href="../demo/bg1999/README.md">制作メモ</a>']
+]
+function photo(src, title, href) {
+  const figure = document.createElement('figure')
+  const link = document.createElement('a')
+  link.href = href
+  const img = new Image()
+  img.alt = title
+  img.src = src
+  link.append(img)
+  const caption = document.createElement('figcaption')
+  caption.textContent = title
+  figure.append(link, caption)
+  return figure
+}
+function section(id, title, rows) {
+  const section = document.createElement('section')
+  section.innerHTML = '<h2>' + id + '　' + title + '</h2><div class="grid"></div>'
+  const grid = section.lastElementChild
+  for (const [lines, file, kind, note, other] of rows) {
+    const name = file.slice(0,file.lastIndexOf('.'))
+    const card = document.createElement('article')
+    card.dataset.kind = kind
+    card.dataset.name = name
+    const info = document.createElement('div')
+    info.innerHTML = '<div class="meta"><strong>' + kind + '</strong><small>' + id + '　' + lines + ' 行</small></div><h3>' + name + '</h3><p>' + note + '</p>'
+    const photos = document.createElement('div')
+    const original = name === '混んでいる国分寺駅改札内' ? '../demo/bg1999/gate/3811/original-wide.png' : '../images/BG/' + file
+    if (kind === keep) {
+      photos.append(photo(original, '現素材', original))
+    } else {
+      const png = '../images/BG_1999_480p/' + name + '.png'
+      if (kind !== done) {
+        card.className = 'wide'
+        photos.className = 'pair'
+        photos.append(photo(original, '変更前', original))
+      }
+      photos.append(photo(png, '本編用 480p', png))
+      info.innerHTML += '<p class="note"><a href="' + original + '">原版</a>　<a href="../images/BG_1999/' + name + '.png">マスター</a></p>'
+      if (other) info.innerHTML += '<a href="' + commons + other + '">採用写真と利用条件</a>'
+    }
+    card.append(photos, info)
+    grid.append(card)
+  }
+  document.querySelector('main').append(section)
+}
+section('E000','壁の記憶と自室',shots)
+section('E001','中央線から通学路へ',commute)
+const mode = document.querySelector('select')
+const preview = '../outputs/bg1999/e000-e001/'
+const sample = new Image()
+sample.onload = () => { document.querySelector('#modes').hidden = false }
+sample.src = preview + '車窓⑥-after-3.png'
+mode.onchange = () => {
+  for (const card of document.querySelectorAll('.wide')) {
+    card.querySelectorAll('figure').forEach((figure, i) => {
+      const img = figure.querySelector('img')
+      const link = figure.querySelector('a')
+      img.dataset.full ||= img.src
+      const src = mode.value ? preview + card.dataset.name + (i ? '-after-' : '-before-') + mode.value + '.png' : img.dataset.full
+      img.src = link.href = src
+      figure.querySelector('figcaption').textContent = (i ? '本編用 480p' : '変更前') + (mode.value ? '　RCA ' + mode.value : '')
+    })
+  }
+}
+const cards = [...document.querySelectorAll('article')]
+const nav = document.querySelector('nav')
+for (const kind of ['今回の8枚','すべて',edit,swap,keep,done]) {
+  const button = document.createElement('button')
+  const matches = card => kind === '今回の8枚' ? card.classList.contains('wide') : kind === 'すべて' || card.dataset.kind === kind
+  button.textContent = kind === '今回の8枚' ? kind : kind + '　' + cards.filter(matches).length
+  button.onclick = () => {
+    for (const b of nav.children) b.setAttribute('aria-pressed', String(button === b))
+    for (const card of cards) card.hidden = !matches(card)
+    for (const section of document.querySelectorAll('section')) section.hidden = !section.querySelector('article:not([hidden])')
+  }
+  nav.append(button)
+}
+nav.firstElementChild.click()
+</script>
+</html>

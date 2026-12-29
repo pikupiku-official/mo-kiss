@@ -423,7 +423,9 @@ class ImageManager:
         """画像パスをスキャンして保存（実際の読み込みは遅延）
 
         ディレクトリ構成:
-          images/BG/          ← 背景 (BG_XXX_DAY.WEBP 等)
+          images/BG/           ← 撮影原版と従来の背景
+          images/BG_1999/      ← 制作用マスター（登録しない）
+          images/BG_1999_480p/ ← 本編用背景。同じキーの原版より優先
           images/01MMK/ 等  ← キャラクター (ファイル名プレフィックスで分類)
           images/UI/          ← UIパーツ (ui.text-box.png 等)
           images/ICON/        ← アイコン
@@ -467,7 +469,12 @@ class ImageManager:
                 file_path = os.path.join(root, file)
                 stem = os.path.splitext(file)[0]
 
-                if dir_name == 'BG':
+                if dir_name == 'BG_1999_480p' and file.lower().endswith('.png'):
+                    # Published PNGs already include the offline grade. RCA
+                    # belongs to the final frame in WindowController.
+                    self.image_paths['bg'][stem] = file_path
+                elif dir_name == 'BG' and stem not in self.image_paths['bg']:
+                    # os.walk may visit either directory first.
                     self.image_paths['bg'][stem] = graded_path(project_root, file_path)
                     if self.debug:
                         print(f"背景登録: {stem}")

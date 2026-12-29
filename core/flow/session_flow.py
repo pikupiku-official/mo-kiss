@@ -38,13 +38,16 @@ class SessionFlow:
         if not manager.has_save(slot_name):
             return None
         state = manager.get_resume_state(slot_name)
+        if not state:
+            return "記録が破損しているか、読み取れません。"
         if state.get("version") != SCHEDULE_SAVE_VERSION:
             return "旧形式のセーブデータです"
         if mode == "load":
             try:
                 self._read_schedule_snapshot(state)
-            except (KeyError, TypeError, ValueError):
-                return "予定のセーブデータを復元できません"
+                manager.validate_slot_files(slot_name, SCHEDULE_SAVE_VERSION)
+            except (KeyError, TypeError, ValueError, OSError, IndexError, AttributeError):
+                return "記録が破損しているため、復元できません。"
         return None
 
     def load_manual_slot(self, slot_name: str) -> bool:
@@ -93,6 +96,25 @@ class SessionFlow:
                 or state.get("completion") is not None
             ):
                 raise ValueError("セーブ時の会話が予定と一致しません")
+            for field in ("paragraph_index", "ir_step_index"):
+                if type(snapshot.get(field, -1)) is not int:
+                    raise ValueError("会話の再生位置が不正です")
+            for field in ("characters", "text", "bgm", "scroll"):
+                if not isinstance(snapshot.get(field) or {}, dict):
+                    raise ValueError("会話の記録が不正です")
+            for field in ("choices", "backlog"):
+                if not isinstance(snapshot.get(field) or [], list):
+                    raise ValueError("会話履歴の記録が不正です")
+            characters = snapshot.get("characters") or {}
+            for field in ("positions", "zoom", "expressions", "torso", "blink_enabled"):
+                if not isinstance(characters.get(field) or {}, dict):
+                    raise ValueError("立ち絵の記録が不正です")
+            for pos in (characters.get("positions") or {}).values():
+                if not isinstance(pos, (list, tuple)) or len(pos) != 2:
+                    raise ValueError("立ち絵の位置が不正です")
+            text = snapshot.get("text") or {}
+            if not isinstance(text.get("body", ""), str) or not isinstance(text.get("win95") or {}, dict):
+                raise ValueError("会話本文の記録が不正です")
         else:
             selection = state["selection"]
             options, _ = day_flow.choices(day)

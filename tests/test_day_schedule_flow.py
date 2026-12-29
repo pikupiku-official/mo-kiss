@@ -248,7 +248,14 @@ def test_checked_plans_resume_without_replaying_previous_event(campaign):
     app._handle_transition(DialogueEnded())
     assert app.day_flow.game_date == date(1999, 6, 9)
     app.switch_to_load()
-    result = app.current_subsystem._activate_choice(1)
+    selector = app.current_subsystem
+    for key in (pygame.K_RETURN, pygame.K_RETURN, pygame.K_DOWN, pygame.K_RETURN):
+        selector.handle_events([pygame.event.Event(pygame.KEYDOWN, key=key)])
+    assert selector.phase == "access" and selector.selected == 1
+    selector.since -= 1900
+    selector.handle_events([])
+    selector.since -= 300
+    result = selector.handle_events([])
     assert result == "continue_game"
     app._handle_transition(result)
     assert app.current_event_id == "E007"
@@ -310,6 +317,33 @@ def test_old_slot_and_partial_load_leave_current_state_intact(campaign):
     broken.write_text('{"year": 1999, "month": 6, "day": 7}', encoding="utf-8")
     assert not app._load_manual_slot("saveslot_02")
     assert app.day_flow.game_date == date(1999, 6, 6)
+
+
+def test_bad_dialogue_position_does_not_replace_live_progress(campaign):
+    app, manager = campaign([])
+    app._handle_transition(BeginDay(()))
+    assert app._save_manual_slot("saveslot_01")
+    saved = Path(manager.save_dir) / "saveslot_01" / "resume_state.json"
+    state = json.loads(saved.read_text(encoding="utf8"))
+    state["dialogue"]["paragraph_index"] = "abc"
+    saved.write_text(json.dumps(state), encoding="utf8")
+    current = manager.get_resume_state()
+    assert not app._load_manual_slot("saveslot_01")
+    assert manager.get_resume_state() == current
+
+
+def test_disk_insertion_survives_midnight_but_not_a_new_game(campaign):
+    app, _ = campaign([])
+    flow = app.day_flow
+    assert not flow.state.floppy_inserted
+    flow.state.floppy_inserted = True
+    _finish_intro(app)
+    assert flow.state.floppy_inserted and not flow.state.mixer_intro_seen
+    legacy = flow.snapshot()
+    legacy.pop("floppy_inserted")
+    assert not flow.read_snapshot(legacy,playback=False).floppy_inserted
+    flow.start_game()
+    assert not flow.state.floppy_inserted
 
 
 def test_classic_canvas_retains_single_pixel_lines_after_presentation():
@@ -425,9 +459,30 @@ def test_slot_feedback_covers_save_and_restore(campaign, monkeypatch, from_menu)
 
     monkeypatch.setattr(LoadingScreen, "show", record)
     app.show_slot_screen("save")
-    app._handle_slot_result(app.slot_screen._activate_choice(0))
-    assert frames == [("セーブ中・・・", None)]
+    selector = app.slot_screen
+    enter = [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)]
+    selector.handle_events(enter)
+    selector.intro.skip_text()
+    selector.handle_events(enter)
+    selector.handle_events(enter)
+    selector.since -= 2000
+    selector.handle_events([])
+    assert app.day_flow.state.floppy_inserted
+    assert selector.phase == "pc"
+    selector.handle_events(enter)
+    selector.handle_events(enter)
+    selector.handle_events(enter)
+    selector.render()
+    assert selector.phase == "access"
+    selector.since -= 1900
+    assert selector.handle_events([]) is None
+    assert selector.phase == "ready" and selector.slots[0].exists
+    assert app.slot_screen is selector and app.option_subsystem
+    selector.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)])
+    selector.since -= 2700
+    app._handle_slot_result(selector.handle_events([]))
     assert app.slot_screen is None and app.option_subsystem
+    assert not frames
 
     if from_menu:
         app.hide_option()
@@ -447,17 +502,32 @@ def test_slot_feedback_covers_save_and_restore(campaign, monkeypatch, from_menu)
         return factory(event_file)
 
     monkeypatch.setattr(flow, "_dialogue_factory", create)
-    result = selector._activate_choice(0)
-    assert frames[-1] == ("セーブデータを読み込み中・・・", None)
+    for phase in ("pc", "approach", "ready"):
+        assert selector.phase == phase
+        selector.handle_events(enter)
+    if not from_menu:
+        assert selector.confirming and selector.answer == 1
+        selector.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_LEFT)])
+        selector.handle_events(enter)
+    assert selector.phase == "access"
+    selector.since -= 1900
+    assert selector.handle_events([]) is None
+    assert selector.phase == "black"
+    assert not frames
+    selector.render()
+    assert app.screen.get_at((320,240))[:3] == (0,0,0)
+    selector.since -= 300
+    result = selector.handle_events([])
     if from_menu:
         app._handle_transition(result)
     else:
         app._handle_slot_result(result)
-    assert frames[2:] == [
+    assert frames == [
         ("ゲームを復元中・・・", 0),
         ("シナリオを読み込み中・・・", 2),
         ("画像を読み込み中・・・", 60),
         ("ゲームを復元中・・・", 100),
     ]
+    assert app.day_flow.state.floppy_inserted
     assert app.current_subsystem.paragraph_index == 7
     assert not app.slot_screen and not app.option_subsystem

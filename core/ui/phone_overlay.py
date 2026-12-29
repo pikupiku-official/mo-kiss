@@ -1,4 +1,5 @@
 """Photographic F501i pause screen, composited before the game's RCA pass."""
+from collections import deque
 from functools import lru_cache
 from pathlib import Path
 
@@ -6,9 +7,13 @@ import numpy as np
 import pygame as pg
 
 from core.path_utils import get_project_root
+from core.ui.ballerburg import Ballerburg
 from core.ui.classic import CLASSIC_SIZE, ClassicCanvas, INK, PAPER
+from core.ui.mystery_house import MysteryHouse
 from core.ui.option_overlay import OptionImageOverlay
 from core.ui.phone_background import pause_background
+from core.ui.phone_beep import beep
+from core.ui.phone_puzzle import FifteenPuzzle, STEPS
 from core.ui.pixel_text import PixelText
 
 # Keep the two side views. The original photography runs at 120 ms per pose.
@@ -16,6 +21,11 @@ RISE = ("rise2", "rise3")
 FRAME_MS = 120
 PRESS_MS = 160
 DIRECTIONS = {-2: "up", 2: "down", -1: "left", 1: "right"}
+GAME_CODE = (pg.K_UP, pg.K_UP, pg.K_DOWN, pg.K_DOWN, pg.K_LEFT, pg.K_RIGHT,
+               pg.K_LEFT, pg.K_RIGHT, pg.K_b, pg.K_a)
+GAMES = (("Ballerburg", Ballerburg, "Eckhard Kruse", "Atari ST 1987"),
+         ("１５パズル", FifteenPuzzle, "", ""),
+         ("Mystery House", MysteryHouse, "K. & R. Williams", "Apple II 1980"))
 # 8 x 6 full-width characters in the 112 x 84 content area.
 # The two additional indicator rows are estimated from the M+ photograph.
 LCD = (112, 112)
@@ -156,6 +166,10 @@ def _guide(font, state):
             if state.get("show_text", True) and not (choice and choice.is_choice_showing()):
                 rows.append(("Space", "スキップ"))
             rows.extend((("B", "履歴"), ("T", "文章表示切替")))
+    return _guide_layer(font, rows)
+
+
+def _guide_layer(font, rows):
     layer = pg.Surface((200, len(rows)*23), pg.SRCALPHA)
     for i, row in enumerate(rows):
         if row:
@@ -173,6 +187,9 @@ class PhoneOverlay(OptionImageOverlay):
         super().__init__(screen, disabled_actions=disabled_actions)
         self.font = PixelText()
         self.guide = _guide(self.font, dialogue)
+        self._keys = deque(maxlen=len(GAME_CODE))
+        self.game_index = None
+        self.game = None
         self.scene = pg.transform.scale(snapshot, CLASSIC_SIZE)
         background = ((dialogue or {}).get("background_state") or {}).get("current_bg")
         self.blur = pause_background(self.scene, characters, skin_samples, background)
@@ -182,7 +199,78 @@ class PhoneOverlay(OptionImageOverlay):
         self._pressed_at = None
         self._opened_at_ms = pg.time.get_ticks()
 
+    def _game_screen(self, game=None):
+        self.game = game
+        self._last = None
+        if isinstance(game, Ballerburg):
+            rows = [("上下", "角度"), ("左右", "火薬量"), ("Enter", "発射／再戦"),
+                    ("", "２発で勝利")]
+        elif isinstance(game, FifteenPuzzle):
+            rows = [("方向キー", "空きを移動"), ("Enter", "新しい盤面")]
+        elif isinstance(game, MysteryHouse):
+            rows = [("方向キー", "行動を選択"), ("Enter", "決定"), None,
+                    ("目的", "宝石を探し"), ("", "犯人を倒せ")]
+        else:
+            rows = [("方向キー", "選択"), ("Enter", "決定")]
+        self._game_guide = _guide_layer(self.font, rows + [
+            ("Esc", "ゲーム選択" if game else "メニュー"), ("F6", "本編に戻る")])
+
+    def handle_games(self, events):
+        # Read taps before the menu's movement animation discards fast input.
+        now = pg.time.get_ticks()
+        for event in events:
+            if event.type == pg.WINDOWFOCUSLOST:
+                self._keys.clear()
+            if event.type != pg.KEYDOWN or getattr(event, "repeat", False):
+                continue
+            key = event.key
+            if self.game_index is None:
+                self._keys.append(key)
+                if tuple(self._keys) == GAME_CODE:
+                    self._keys.clear()
+                    self._move_started_at_ms = None
+                    self.game_index = 0
+                    self._game_screen()
+                    self.press_ok("unlock")
+                    return True
+                continue
+            if key == pg.K_ESCAPE:
+                if self.game is None:
+                    self.game_index = None
+                else:
+                    self._game_screen()
+                self.press_ok("back")
+                return True
+            confirm = key in (pg.K_RETURN, pg.K_KP_ENTER)
+            if key in STEPS:
+                self._press = pg.key.name(key)
+                self._pressed_at = now
+                beep("key")
+            elif confirm:
+                self.press_ok()
+            else:
+                continue
+            if self.game is None:
+                if confirm:
+                    self._game_screen(GAMES[self.game_index][1]())
+                else:
+                    step = -1 if key in (pg.K_UP, pg.K_LEFT) else 1
+                    self.game_index = (self.game_index + step) % len(GAMES)
+            elif isinstance(self.game, MysteryHouse):
+                self.game.press(key)
+            elif isinstance(self.game, Ballerburg):
+                if confirm and not all(self.game.hp):
+                    self._game_screen(Ballerburg())
+                else:
+                    self.game.press(key, now)
+            elif confirm:
+                self._game_screen(FifteenPuzzle())
+            else:
+                self.game.move(key)
+        return self.game_index is not None
+
     def _move_selection(self, amount):
+        beep("key")
         self._press = DIRECTIONS.get(amount, "right" if amount > 0 else "left")
         self._pressed_at = pg.time.get_ticks()
         step = (1 if amount > 0 else -1) if amount in DIRECTIONS else amount
@@ -193,12 +281,14 @@ class PhoneOverlay(OptionImageOverlay):
     def is_opening(self):
         return pg.time.get_ticks() - self._opened_at_ms < len(RISE)*FRAME_MS
 
-    def press_ok(self):
+    def press_ok(self, tone="ok"):
+        beep(tone)
         self._press = "ok"
         self._pressed_at = pg.time.get_ticks()
 
     def start_close(self):
         if not self.is_closing:
+            beep("back")
             super().start_close()
             self._close_steps = min(len(RISE), 1 + (self._closing_started_at_ms - self._opened_at_ms)//FRAME_MS)
 
@@ -217,6 +307,8 @@ class PhoneOverlay(OptionImageOverlay):
         return "idle"
 
     def _selection_rect(self):
+        if self.game_index is not None:
+            return pg.Rect(0, 0, 0, 0)
         y = 28 + self.items.index(self.selected_number)*14
         return pg.Rect(1, y, 17 + len(ITEMS[self.selected_number])*14, 14)
 
@@ -224,6 +316,20 @@ class PhoneOverlay(OptionImageOverlay):
         panel = pg.Surface(LCD)
         panel.fill(PAPER)
         _indicators(panel)
+        if self.game:
+            self.game.draw(panel.subsurface((0, 0, 112, 98)), self.font)
+            return pg.surfarray.array2d(panel) == 0
+        if self.game_index is not None:
+            self.font._write(panel, 0, 14, "[    ゲーム    ]", 14, color=INK)
+            for i, (title, _, _, _) in enumerate(GAMES):
+                y = 28 + i*14
+                active = i == self.game_index
+                if active:
+                    panel.fill(INK, (0, y, 112, 14))
+                self.font._write(panel, 10, y, title, 14, color=PAPER if active else INK)
+            for i, label in enumerate(GAMES[self.game_index][2:]):
+                self.font._write(panel, (112 - 7*len(label))//2, 70 + 14*i, label, 14, color=INK)
+            return pg.surfarray.array2d(panel) == 0
         self.font._write(panel, 0, 14, "[   メニュー   ]", 14, color=INK)
         for row, number in enumerate(self.items):
             label = ITEMS[number]
@@ -241,14 +347,25 @@ class PhoneOverlay(OptionImageOverlay):
         return pg.surfarray.array2d(panel) == 0
 
     def render_overlay(self):
-        pose = self._pose(pg.time.get_ticks())
-        key = pose, self.selected_number
+        now = pg.time.get_ticks()
+        pose = self._pose(now)
+        state = None
+        if isinstance(self.game, Ballerburg):
+            self.game.update(now)
+            state = (self.game.angle, self.game.powder, self.game.cpu, self.game.frame,
+                     self.game.message, bool(self.game.path))
+        elif isinstance(self.game, MysteryHouse):
+            state = self.game.room, self.game.index, self.game.message, frozenset(self.game.items)
+        elif self.game:
+            state = self.game.moves
+        key = pose, self.selected_number, self.game_index, self.game, state
         if key != self._last:
             frame = self.scene.copy()
             self.blur.set_alpha({"rise2": 92, "rise3": 174}.get(pose, 255))
             frame.blit(self.blur, (0, 0))
             if pose not in RISE:
-                frame.blit(self.guide, (40, 240 - self.guide.get_height()//2))
+                guide = self._game_guide if self.game_index is not None else self.guide
+                frame.blit(guide, (40, 240 - guide.get_height()//2))
             dy = 3 if pose in (*DIRECTIONS.values(), "ok") else 0
             frame.blit(self._images[pose], (0, dy))
             _glass(frame, pose, dy, self._lcd(), self._selection_rect())

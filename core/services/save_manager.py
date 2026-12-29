@@ -152,6 +152,18 @@ class SaveManager:
         except (OSError, ValueError, TypeError):
             return {}
 
+    def validate_slot_files(self, slot_name, version):
+        """Inspect a manual slot without modifying the live game or requiring a thumbnail."""
+        directory = os.path.join(self.save_dir, slot_name)
+        for filename in self.state_files:
+            path = os.path.join(directory, filename)
+            if not os.path.isfile(path):
+                raise FileNotFoundError(path)
+            if filename.endswith(".json") and filename not in ("resume_state.json", "time_state.json"):
+                with open(path, encoding="utf-8") as handle:
+                    json.load(handle)
+        self._validate_schedule_files(directory, version)
+
     def save_game(self, slot_name: str, thumbnail_surface=None, *, required_resume_version=None) -> bool:
         """現在のゲーム状態を指定スロット名に保存"""
         from core.ui.loading_screen import refresh_loading_window

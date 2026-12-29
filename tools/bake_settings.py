@@ -341,85 +341,92 @@ for number,x in enumerate((166,250,334,418,502),1):
         copy.parent = handle
         copy.location -= Vector((320,-240,0))
 
-group = collection('Photography')
-camera = place(bpy.data.cameras.new('Copy stand'),'Camera',0,0,0)
-# All paths through a given pixel use one primary ray. Secondary rays
-# still sample area lights and glossy reflections independently.
-cam = camera.data
-cam.type='CUSTOM'
-cam.custom_mode='INTERNAL'
-shader = bpy.data.texts.new('PointSample.osl')
-shader.write("""
-shader fixed_pixel(float span = 640.0, float w = 640.0, float h = 480.0,
-                   output point position = 0.0,
-                   output vector direction = 0.0,
-                   output color throughput = 1.0)
-{
-  point p = camera_shader_raster_position();
-  float step_size = span / w;
-  float x = (floor(p.x * w) + 0.5 - 0.5*w)*step_size;
-  float y = (floor(p.y * h) + 0.5 - 0.5*h)*step_size;
-  direction = normalize(vector(x,y,1200.0));
-}
-""")
-cam.custom_shader = shader
-if not osl.update_custom_camera_shader(cam, print):
-    raise RuntimeError("Cannot compile the pixel camera")
-camera.data.clip_end = 5000
-scene.camera = camera
-# Cool room light plus a small, near-camera flash. Keep the colour grade
-# common to all dialogue photos; the lighting is part of the original shot.
-for x,y,z,power,size,color in [(-85,-160,1020,5400000,470,(1,.91,.79)),
-                                (1020,113,720,2900000,500,(.68,.86,1)),
-                                (299,386,800,7000000,64,(.84,.95,1))]:
-    data = bpy.data.lights.new('Softbox','AREA')
-    data.energy = power
-    data.shape = 'DISK'
-    data.size = size
-    data.color = color
-    lamp = place(data,'Softbox',x,y,z)
-    lamp.rotation_euler = (Vector((465,-40,0))-lamp.location).to_track_quat('-Z','Y').to_euler()
+def fixed_pixel_camera(camera):
+    # All paths through a given pixel use one primary ray. Secondary rays
+    # still sample area lights and glossy reflections independently.
+    cam = camera.data
+    cam.type='CUSTOM'
+    cam.custom_mode='INTERNAL'
+    shader = bpy.data.texts.new('PointSample.osl')
+    shader.write("""
+    shader fixed_pixel(float span = 640.0, float w = 640.0, float h = 480.0,
+                       output point position = 0.0,
+                       output vector direction = 0.0,
+                       output color throughput = 1.0)
+    {
+      point p = camera_shader_raster_position();
+      float step_size = span / w;
+      float x = (floor(p.x * w) + 0.5 - 0.5*w)*step_size;
+      float y = (floor(p.y * h) + 0.5 - 0.5*h)*step_size;
+      direction = normalize(vector(x,y,1200.0));
+    }
+    """)
+    cam.custom_shader = shader
+    if not osl.update_custom_camera_shader(cam, print):
+        raise RuntimeError("Cannot compile the pixel camera")
 
 
-def shot(cx,cy,width,angle):
-    a = radians(angle)
-    camera.location = (cx,-cy-1200*sin(a),1200*cos(a))
-    camera.rotation_euler.x = a
-    cam.cycles_custom["span"] = float(width)
-    cam.cycles_custom["w"] = float(scene.render.resolution_x)
-    cam.cycles_custom["h"] = float(scene.render.resolution_y)
+# The VALUESTAR desk imports the physical model without the copy stand.
+if __name__ == "__main__":
+    group = collection('Photography')
+    camera = place(bpy.data.cameras.new('Copy stand'),'Camera',0,0,0)
+    fixed_pixel_camera(camera)
+    cam = camera.data
+    camera.data.clip_end = 5000
+    scene.camera = camera
+    # Cool room light plus a small, near-camera flash. Keep the colour grade
+    # common to all dialogue photos; the lighting is part of the original shot.
+    for x,y,z,power,size,color in [(-85,-160,1020,5400000,470,(1,.91,.79)),
+                                    (1020,113,720,2900000,500,(.68,.86,1)),
+                                    (299,386,800,7000000,64,(.84,.95,1))]:
+        data = bpy.data.lights.new('Softbox','AREA')
+        data.energy = power
+        data.shape = 'DISK'
+        data.size = size
+        data.color = color
+        lamp = place(data,'Softbox',x,y,z)
+        lamp.rotation_euler = (Vector((465,-40,0))-lamp.location).to_track_quat('-Z','Y').to_euler()
 
 
-def render(name):
-    scene.render.filepath = str(OUT / (name+'.png'))
-    bpy.ops.render.render(write_still=True)
+    def shot(cx,cy,width,angle):
+        a = radians(angle)
+        camera.location = (cx,-cy-1200*sin(a),1200*cos(a))
+        camera.rotation_euler.x = a
+        cam.cycles_custom["span"] = float(width)
+        cam.cycles_custom["w"] = float(scene.render.resolution_x)
+        cam.cycles_custom["h"] = float(scene.render.resolution_y)
 
 
-# The last shot ends at the seam between channels 5 and 6.
-views = [(553,33,1230,10), (488,95,1025,11), (428,151,865,12),
-         (348,207,700,13), (269,260,552,14)]
-scene.frame_end = len(views)
-for frame, view in enumerate(views,1):
-    shot(*view)
-    camera.keyframe_insert('location', frame=frame)
-    camera.keyframe_insert('rotation_euler', frame=frame)
-    cam.keyframe_insert('cycles_custom["span"]', frame=frame)
-scene.frame_set(scene.frame_end)
-bpy.context.preferences.filepaths.save_version = 0
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'BX-800.blend'))
-installed.hide_render = True
-for index in range(len(views)):
-    scene.frame_set(index+1)
-    off_group.hide_render, on_group.hide_render = False,True
-    render(f'fader{index}')
-    off_group.hide_render, on_group.hide_render = True,False
-    render(f'on{index}')
-for col in scene.collection.children:
-    col.hide_render = col not in (installed,group)
-for part in installed.objects:
-    if part.type == 'EMPTY':
-        part.location.y = -285
-scene.render.film_transparent = True
-for index in range(len(views)):
-    scene.frame_set(index+1)
-    render(f'caps{index}')
+    def render(name):
+        scene.render.filepath = str(OUT / (name+'.png'))
+        bpy.ops.render.render(write_still=True)
+
+
+    # The last shot ends at the seam between channels 5 and 6.
+    views = [(553,33,1230,10), (488,95,1025,11), (428,151,865,12),
+             (348,207,700,13), (269,260,552,14)]
+    scene.frame_end = len(views)
+    for frame, view in enumerate(views,1):
+        shot(*view)
+        camera.keyframe_insert('location', frame=frame)
+        camera.keyframe_insert('rotation_euler', frame=frame)
+        cam.keyframe_insert('cycles_custom["span"]', frame=frame)
+    scene.frame_set(scene.frame_end)
+    bpy.context.preferences.filepaths.save_version = 0
+    bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'BX-800.blend'))
+    installed.hide_render = True
+    for index in range(len(views)):
+        scene.frame_set(index+1)
+        off_group.hide_render, on_group.hide_render = False,True
+        render(f'fader{index}')
+        off_group.hide_render, on_group.hide_render = True,False
+        render(f'on{index}')
+    for col in scene.collection.children:
+        col.hide_render = col not in (installed,group)
+    for part in installed.objects:
+        if part.type == 'EMPTY':
+            part.location.y = -285
+    scene.render.film_transparent = True
+    for index in range(len(views)):
+        scene.frame_set(index+1)
+        render(f'caps{index}')

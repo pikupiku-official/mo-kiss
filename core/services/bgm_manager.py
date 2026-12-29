@@ -34,6 +34,8 @@ class BGMManager:
         self.range_thread = None
         self.range_stop = threading.Event()
         self._range_deadline = None
+        self._overlay_active = False
+        self._sequence_lock = threading.Lock()
         
         # 非同期処理用
         self.executor = ThreadPoolExecutor(max_workers=1)
@@ -93,9 +95,29 @@ class BGMManager:
         self.range_stop = threading.Event()
         self._range_deadline = None
 
+    def hold_for_overlay(self):
+        """Keep a paused music stream from advancing a numbered playlist."""
+        # If a track change has already started, finish it before the overlay
+        # samples get_busy() and volume. A late music.play() would undo pause().
+        with self._sequence_lock:
+            self._overlay_active = True
+
+    def release_overlay(self, paused_seconds):
+        if self._range_deadline is not None:
+            self._range_deadline += paused_seconds
+        self._overlay_active = False
+
+    def _fade_ready(self):
+        while self._overlay_active and self.is_fading:
+            time.sleep(.02)
+        return self.is_fading
+
     def _monitor_range(self, duration, channel=None):
-        deadline = time.monotonic() + max(0.0, float(duration))
+        if self._range_deadline is None:
+            self._range_deadline = time.monotonic() + max(0.0, float(duration))
         while not self.range_stop.wait(0.05):
+            if self._overlay_active:
+                continue
             busy = (
                 channel.get_busy()
                 if channel is not None
@@ -103,7 +125,7 @@ class BGMManager:
             )
             if not pygame.mixer.get_init() or not busy:
                 return
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= self._range_deadline:
                 if channel is not None:
                     channel.stop()
                 else:
@@ -129,20 +151,20 @@ class BGMManager:
         """Play numbered tracks in order, repeating the final track."""
         index = 0
         while not self.sequence_stop.wait(0.05):
-            if pygame.mixer.music.get_busy():
-                continue
-            if index + 1 < len(sequence):
-                index += 1
-            try:
-                self._play_loaded_bgm(sequence[index], volume, False)
-                # Keep the logical BGM name stable while the physical track
-                # advances through Lap2, Lap2, ... .
-                self.current_bgm = sequence[0]
-                self.current_loop = True
-            except Exception as exc:
-                if self.debug:
-                    print(f"BGM sequence playback error: {exc}")
-                return
+            with self._sequence_lock:
+                if self._overlay_active or pygame.mixer.music.get_busy():
+                    continue
+                if index + 1 < len(sequence):
+                    index += 1
+                try:
+                    self._play_loaded_bgm(sequence[index], volume, False)
+                    # Keep the logical name stable as the physical track advances.
+                    self.current_bgm = sequence[0]
+                    self.current_loop = True
+                except Exception as exc:
+                    if self.debug:
+                        print(f"BGM sequence playback error: {exc}")
+                    return
 
     def play_bgm(
         self,
@@ -424,7 +446,7 @@ class BGMManager:
             try:
                 scale = float(getattr(get_settings_manager(), "music_scale", 1.0))
                 for index in range(steps):
-                    if not self.is_fading:
+                    if not self._fade_ready():
                         break
                     progress = (index + 1) / steps
                     current = target_volume * progress
@@ -450,7 +472,7 @@ class BGMManager:
         
         try:
             for i in range(total_steps):
-                if not self.is_fading:
+                if not self._fade_ready():
                     break
                 
                 # より正確な音量計算
@@ -469,7 +491,7 @@ class BGMManager:
                 time.sleep(step_duration)
             
             # 最終音量に設定
-            if self.is_fading:
+            if self._fade_ready():
                 self.current_volume = target_volume
                 get_settings_manager().apply_bgm_volume(self.current_volume)
                 
@@ -498,7 +520,7 @@ class BGMManager:
         
         try:
             for i in range(total_steps):
-                if not self.is_fading:
+                if not self._fade_ready():
                     break
                 
                 progress = (i + 1) / total_steps
@@ -513,7 +535,7 @@ class BGMManager:
                 time.sleep(step_duration)
             
             # 最終音量に設定
-            if self.is_fading:
+            if self._fade_ready():
                 self.current_volume = target_volume
                 get_settings_manager().apply_bgm_volume(self.current_volume)
                 if target_volume <= 0.0:

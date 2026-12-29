@@ -5,6 +5,7 @@ import pygame
 
 from core.runtime.composite import Composite
 from core.services.background_cache import graded_path
+from core.services.image_manager import ImageManager
 from dialogue.background_manager import get_scaled_background
 
 
@@ -38,6 +39,45 @@ def test_cache_falls_back_when_missing_or_stale(tmp_path):
     assert graded_path(tmp_path, original) == str(cached)
     os.utime(cached, (100, 100))
     assert graded_path(tmp_path, original) == original
+
+
+def test_published_background_wins_in_either_scan_order(tmp_path, monkeypatch):
+    images = tmp_path / "images"
+    original = images / "BG/通学路③.JPG"
+    master = images / "BG_1999/通学路③.png"
+    published = images / "BG_1999_480p/通学路③.png"
+    legacy = tmp_path / "outputs/backgrounds-480/BG/通学路③.JPG.png"
+    for file in (original, master, published, legacy):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    os.utime(published, (100, 100))
+    monkeypatch.setattr("core.services.image_manager.get_project_root", lambda: str(tmp_path))
+    manager = ImageManager()
+    try:
+        scans = list(os.walk(images))
+        for order in (scans, scans[::-1], [(str(published.parent), [], [published.name])]):
+            monkeypatch.setattr(os, "walk", lambda root: iter(order))
+            manager.scan_image_paths(1440, 1080)
+            assert manager.image_paths["bg"] == {"通学路③": str(published)}
+    finally:
+        manager.cleanup()
+
+
+def test_unpublished_master_is_not_a_game_asset(tmp_path, monkeypatch):
+    images = tmp_path / "images"
+    master = images / "BG_1999/別カット.png"
+    original = images / "BG/教室.jpg"
+    cached = tmp_path / "outputs/backgrounds-480/BG/教室.jpg.png"
+    for file in (master, original, cached):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+    monkeypatch.setattr("core.services.image_manager.get_project_root", lambda: str(tmp_path))
+    manager = ImageManager()
+    try:
+        manager.scan_image_paths(1440, 1080)
+        assert manager.image_paths["bg"] == {"教室": str(cached)}
+    finally:
+        manager.cleanup()
 
 
 def test_composite_without_opencv_reuses_only_unchanged_rows(monkeypatch):

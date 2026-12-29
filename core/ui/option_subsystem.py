@@ -150,6 +150,9 @@ class OptionSubsystem:
                     self._confirm_at = None
                     return self._dispatch_selection(self.overlay.activate_selection())
                 return None
+            elif self.overlay.handle_games(events):
+                self._clear_held_direction()
+                return None
 
         focus_lost_type = getattr(pygame, "WINDOWFOCUSLOST", None)
         if focus_lost_type is not None and any(

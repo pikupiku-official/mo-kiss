@@ -261,11 +261,17 @@ class ReusableLoadScreenTests(unittest.TestCase):
 
         manager = FakeSaveManager()
         load_screen = LoadScreen(self.screen, save_manager=manager)
-        self.assertEqual(load_screen.choice_list.selected_index, 1)
-        self.assertFalse(load_screen.choice_list.enabled[0])
-        result = load_screen.handle_events(
-            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)]
-        )
+        self.assertEqual(load_screen.selected, 1)
+        self.assertFalse(load_screen.enabled(0))
+        for phase in ("pc", "approach", "ready"):
+            self.assertEqual(load_screen.phase, phase)
+            load_screen.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)])
+        self.assertEqual(load_screen.phase, "access")
+        load_screen.since -= 1900
+        self.assertIsNone(load_screen.handle_events([]))
+        self.assertEqual(load_screen.phase, "black")
+        load_screen.since -= 300
+        result = load_screen.handle_events([])
         self.assertEqual(result, "continue_game")
         self.assertEqual(manager.loaded, "saveslot_02")
 

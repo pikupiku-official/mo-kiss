@@ -361,16 +361,16 @@ def test_game_pointer_and_scene_stay_inside_the_frame(monkeypatch):
 
 def test_caption_tracks_windows_dpi_without_resampling_the_scene(monkeypatch):
     pygame.font.init()
-    metrics = (96, 22)
-    monkeypatch.setattr("core.runtime.window_frame.caption_metrics", lambda: metrics)
+    dpi = 96
+    monkeypatch.setattr("core.runtime.window_frame.caption_dpi", lambda: dpi)
     frame = GameWindowFrame(mock.Mock(), "モーキス", Path("missing-title.png"),
                             enter_fullscreen=mock.Mock())
-    for metrics in ((96, 22), (120, 28), (144, 33), (192, 44)):
+    for dpi, size in ((96, (16, 14)), (120, (20, 18)), (144, (24, 21)), (192, (32, 28))):
         frame.refresh_metrics()
         bounds = pygame.Rect((0, 0), frame.outer_size((640, 480)))
         assert frame.client_rect(bounds).size == (640, 480)
         for button in frame._buttons(bounds).values():
-            assert button.size == (metrics[1], metrics[1])
+            assert button.size == size
             assert frame._caption_rect(bounds).contains(button)
 
 
@@ -486,14 +486,16 @@ def test_fullscreen_fits_four_by_three_on_a_laptop_and_desktop():
 
 
 def test_compact_caption_keeps_clicks_in_desktop_area(monkeypatch):
-    from core.runtime.native_window import _caption_height
+    from core.runtime.native_window import _caption_dpi
 
-    assert _caption_height(96, 22, 24) == 14
-    assert _caption_height(96, 22, 15.6) == 22
-    assert _caption_height(120, 28, 14) == 28
-    assert _caption_height(144, 33, 27) == 21
+    assert _caption_dpi(96, 24) == 96
+    assert _caption_dpi(96, 15.6) == 120
+    assert _caption_dpi(120, 14) == 120
+    assert _caption_dpi(144, 15.6) == 120
+    assert _caption_dpi(144) == 120
+    assert _caption_dpi(144, 27) == 144
     pygame.font.init()
-    monkeypatch.setattr("core.runtime.window_frame.caption_metrics", lambda: (96, 14))
+    monkeypatch.setattr("core.runtime.window_frame.caption_dpi", lambda: 96)
     frame = GameWindowFrame(mock.Mock(), "モーキス", Path("missing.png"), enter_fullscreen=mock.Mock())
     bounds = pygame.Rect((0, 0), frame.outer_size((640, 480)))
     assert bounds.size == (648, 506)

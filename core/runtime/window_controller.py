@@ -43,6 +43,7 @@ class WindowController:
         self.is_fullscreen = bool(window_surface.get_flags() & pygame.FULLSCREEN)
         self.windowed_size = None if self.is_fullscreen else window_surface.get_size()
         self.pointer_blocked = False
+        self.scene_pointer = None
         self._loading_start = None
         self._loading_frame = None
         try:
@@ -159,7 +160,8 @@ class WindowController:
                 # Do not replay game input on the first frame of the next scene.
                 continue
             if (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
-                    and self.cursor and not self.pointer_blocked and self._loading_start is None):
+                    and self.cursor and not self.pointer_blocked and self._loading_start is None
+                    and self.scene_pointer is None):
                 self.cursor.click()
             events.append(self.normalize_event(event))
         return events
@@ -237,7 +239,7 @@ class WindowController:
             if self._frame is not None and not self.is_fullscreen:
                 if self._frame.refresh_metrics():
                     self._frame_key = None
-                expected = self._frame.outer_size(self._pixel_frame.get_size(), self._frame.metrics)
+                expected = self._frame.outer_size(self._pixel_frame.get_size(), self._frame.dpi)
                 if size != expected:
                     # Windows may resize a per-monitor aware window on a DPI
                     # change. Only its non-client pixels are allowed to grow.
@@ -399,6 +401,14 @@ class WindowController:
                 # Keep the hourglass inside the game at the viewport edges.
                 mouse_x = min(max(hotspot_x, mouse_x), target.get_width() - pointer.get_width() + hotspot_x)
                 mouse_y = min(max(hotspot_y, mouse_y), target.get_height() - pointer.get_height() + hotspot_y)
+        if self.scene_pointer and self._loading_start is None:
+            custom = self.scene_pointer((mouse_x*640//target.get_width(), mouse_y*480//target.get_height()))
+            if custom is False:
+                return
+            if custom is not None:
+                pointer = custom
+                pointer.set_alpha(opacity)
+                hotspot_x = hotspot_y = 0
         target.blit(
             pointer,
             (mouse_x - hotspot_x, mouse_y - hotspot_y),

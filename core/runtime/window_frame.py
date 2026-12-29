@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import pygame
 
 from core.ui.classic import system_pixel_font
-from core.runtime.native_window import caption_metrics
+from core.runtime.native_window import caption_dpi
 
 
 CAPTION_FACE = (47, 52, 103)
@@ -33,30 +33,28 @@ class GameWindowFrame:
                 self.original_icon = pygame.image.load(str(art))
             except (OSError, pygame.error):
                 pass
-        self.metrics = None
+        self.dpi = None
         self.refresh_metrics()
         self.active = True
         self.pressed = None
         self.drag = None
 
     @staticmethod
-    def _dimensions(metrics):
-        dpi, button = metrics
-        compact = button == round(14 * dpi / 96)
-        edge = round((4 if compact else 5) * dpi / 96)
-        gap = round((2 if compact else 4) * dpi / 96)
-        return edge, gap, button + 2 * gap
+    def _dimensions(dpi):
+        button = round(14 * dpi / 96)
+        edge = round(4 * dpi / 96)
+        gap = round(2 * dpi / 96)
+        return edge, gap, button
 
     def refresh_metrics(self):
-        metrics = caption_metrics()
-        if self.metrics == metrics:
+        dpi = caption_dpi()
+        if self.dpi == dpi:
             return False
-        self.metrics = metrics
-        dpi, self.button_size = metrics
-        self.edge, self.gap, self.title_height = self._dimensions(metrics)
-        self.compact = self.button_size == round(14 * dpi / 96)
-        self.button_width = round(16 * dpi / 96) if self.compact else self.button_size
-        font_size = round((12 if self.compact else 16) * dpi / 96)
+        self.dpi = dpi
+        self.edge, self.gap, self.button_size = self._dimensions(dpi)
+        self.title_height = self.button_size + 2 * self.gap
+        self.button_width = round(16 * dpi / 96)
+        font_size = round(12 * dpi / 96)
         self.title = system_pixel_font(font_size).render(self.caption, False, WHITE)
         self.icon = None
         if self.original_icon:
@@ -64,10 +62,10 @@ class GameWindowFrame:
         return True
 
     @classmethod
-    def outer_size(cls, pixel_size, metrics=None):
+    def outer_size(cls, pixel_size, dpi=None):
         w, h = pixel_size
-        edge, _, title = cls._dimensions(metrics or caption_metrics())
-        return w + 2 * edge, h + 2 * edge + title
+        edge, gap, button = cls._dimensions(dpi or caption_dpi())
+        return w + 2 * edge, h + 2 * edge + button + 2 * gap
 
     def client_rect(self, bounds):
         return pygame.Rect(
@@ -148,7 +146,7 @@ class GameWindowFrame:
 
     def _button(self, surface, action, rect, *, disabled):
         pressed = self.pressed == action and not disabled
-        if self.compact and rect.height <= 18:
+        if rect.height <= 18:
             # One-pixel bevel, with the dark outline only on the far edges.
             surface.fill(FRAME_FACE, rect)
             x, y = rect.topleft

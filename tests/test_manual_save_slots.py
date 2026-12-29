@@ -8,12 +8,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import pygame
+import pytest
+
+from core.flow.day_flow import DayState
+from menu.omoide import ANSWER, CANCEL, EXECUTE, GLASS, POWER, PREVIEW, ROWS
+from menu.valuestar_audio import ACCESS_MS, MOTOR_MS
+from datetime import date
 
 from core.flow.game_flow import GameFlowController
 from core.flow.scene_manager import SceneManager
 from core.services.save_manager import SaveManager
 from dialogue.dialogue_subsystem import DialogueSubsystem
-from menu.load_screen import SaveSlotScreen
+from menu.load_screen import INSERT_MS, SaveSlotScreen
 
 
 class _SlotManager:
@@ -39,28 +45,55 @@ def test_option_actions_open_manual_slot_screen():
     assert opened == ["save", "load"]
 
 
+def _key(key=pygame.K_RETURN):
+    return pygame.event.Event(pygame.KEYDOWN, key=key)
+
+
+def _click(pos):
+    return [pygame.event.Event(t, button=1, pos=pos)
+            for t in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)]
+
+
+def _advance(slots, ms):
+    slots.since -= ms
+    return slots.handle_events([])
+
+
+def _ready(slots):
+    for phase in ("pc", "approach"):
+        assert slots.phase == phase
+        slots.handle_events([_key(), _key()])
+    assert slots.phase == "ready"
+
+
 def test_save_screen_selects_first_empty_and_confirms_overwrite():
     pygame.init()
-    screen = pygame.display.set_mode((1440, 1080))
+    screen = pygame.display.set_mode((640, 480))
     manager = _SlotManager({"saveslot_01"})
     saved = []
-    slot_screen = SaveSlotScreen(
-        screen,
-        mode="save",
-        save_manager=manager,
-        save_callback=lambda slot: saved.append(slot) or True,
-    )
-
-    assert slot_screen.choice_list.selected_index == 1
-    assert slot_screen._activate_choice(0) is None
-    assert slot_screen.pending_overwrite_index == 0
-    assert slot_screen.confirm_choices.selected_index == 1
-    assert slot_screen._confirm_overwrite(1) is None
-    assert saved == []
-
-    slot_screen._activate_choice(0)
-    assert slot_screen._confirm_overwrite(0) == "save_complete:saveslot_01"
+    slots = SaveSlotScreen(screen, mode="save", save_manager=manager,
+                           save_callback=lambda slot: saved.append(slot) or True)
+    _ready(slots)
+    assert slots.selected == 1
+    slots.handle_events(_click(ROWS[0].center))
+    assert slots.selected == 0 and not slots.confirming
+    slots.handle_events(_click(ROWS[0].center))
+    assert slots.confirming and slots.answer == 1
+    slots.handle_events([_key()])
+    assert not slots.confirming and not saved
+    slots.handle_events(_click(EXECUTE.center))
+    slots.handle_events(_click(ANSWER[0].center))
+    assert slots.phase == "access" and not saved
+    assert slots._frame() == "access"
+    slots.since -= 220
+    for _ in range(5):
+        assert slots.handle_events([_key(pygame.K_ESCAPE), _key()]) is None
+        assert slots.phase == "access"
     assert saved == ["saveslot_01"]
+    slots.since = pygame.time.get_ticks() - MOTOR_MS - 1
+    assert slots._frame() == "drive_lit"
+    assert _advance(slots, ACCESS_MS) is None
+    assert slots.phase == "ready" and slots.selected == 0 and "保存しました" in slots.message
 
 
 def test_save_manager_copies_resume_state_and_uses_clean_thumbnail(tmp_path):
@@ -112,40 +145,120 @@ def test_slot_metadata_uses_game_era_date_and_period(tmp_path):
     assert metadata["game_time"] == "平成１１年 ５月３１日（月） 朝"
 
 
-def test_slot_screen_uses_full_width_digits_for_display_labels():
-    pygame.init()
-    screen = pygame.display.set_mode((1440, 1080))
-    slot_screen = SaveSlotScreen(screen, mode="save", save_manager=_SlotManager())
-
-    assert slot_screen.choice_list.choices[0] == "スロット０１  データなし"
-    assert slot_screen.choice_list.choices[9] == "スロット１０  データなし"
-
-
-def test_slot_preview_keeps_four_by_three_aspect_ratio():
-    pygame.init()
-    screen = pygame.display.set_mode((1440, 1080))
-    slot_screen = SaveSlotScreen(screen, mode="save", save_manager=_SlotManager())
-
-    preview_rect = slot_screen._preview_rect()
-
-    assert preview_rect.width * 3 == preview_rect.height * 4
-
-
 def test_slot_pixels_and_hit_targets_match_at_both_resolutions():
     pygame.init()
     frames = []
+    assert PREVIEW.w * 3 == PREVIEW.h * 4
     for size in ((640, 480), (1440, 1080)):
         screen = pygame.display.set_mode(size)
-        slots = SaveSlotScreen(screen, mode="save", save_manager=_SlotManager())
+        day = DayState(date(1999,6,6), (), floppy_inserted=True)
+        slots = SaveSlotScreen(screen, mode="save", save_manager=_SlotManager(),
+                               day_state=day, clock_text="12:35", save_callback=lambda _: True)
+        _ready(slots)
         slots.render()
         frame = pygame.transform.scale(screen, (640, 480))
         frames.append(pygame.image.tobytes(frame, "RGB"))
-        for i in range(10):
-            pos = (size[0] // 4, round((105 + i * 30) * size[1] / 480))
-            assert slots.choice_list.choice_at(pos) == i
-            row = frame.subsurface((34, 94 + i * 30, 240, 22))
-            assert any(pygame.image.tobytes(row, "RGB"))
+        assert slots.pointer(GLASS.center) and slots.pointer(POWER.center) is None
+        for i, row in enumerate(ROWS):
+            slots.handle_events(_click(slots.canvas.stage_rect(row).center))
+            assert slots.selected == i
+            slots.render()
+            frame = pygame.transform.scale(screen, (640,480))
+            color = frame.get_at((row.right - 12,row.centery))
+            assert color.b > 90 and color.r < 60
+        slots.handle_events(_click(slots.canvas.stage_rect(EXECUTE).center))
+        assert slots.phase == "access" and slots.pointer(GLASS.center) is False
+        _advance(slots, ACCESS_MS)
+        slots.handle_events(_click(slots.canvas.stage_rect(POWER).center))
+        assert _advance(slots, 2700) == "go_to_menu"
     assert frames[0] == frames[1]
+
+
+@pytest.mark.parametrize("mouse", [True, False])
+def test_first_disk_insertion_and_load_cancel(mouse):
+    from menu.load_screen import DISK
+    pygame.init()
+    screen = pygame.display.set_mode((640,480))
+    day = DayState(date(1999,6,6), ())
+    manager = _SlotManager({"saveslot_03"})
+    slots = SaveSlotScreen(screen,mode="load",save_manager=manager,day_state=day,
+                           cancel_action="cancel_slot", load_callback=lambda _: pytest.fail("cancelled"))
+    slots.on_enter()
+    assert slots._frame() == "pc_fd" and not day.floppy_inserted
+    def advance(rect):
+        return slots.handle_events(_click(rect.center) if mouse else [_key()])
+    advance(GLASS)
+    assert slots.phase == "intro"
+    slots.intro.skip_text()
+    advance(GLASS)
+    assert slots.phase == "disk"
+    # The dictionary and the keyboard border the skewed floppy in pc_fd.
+    for point in ((360,250), (80,405), (58,430), (148,469)):
+        slots.handle_events(_click(point))
+        assert slots.phase == "disk"
+    slots.handle_events([_click((58,430))[0], _click(DISK.center)[1]])
+    assert slots.phase == "disk"
+    if mouse:
+        slots.handle_events(_click((73,466)))  # lower corner of the new label
+    else:
+        advance(DISK)
+    assert slots.phase == "inserting" and not day.floppy_inserted
+    _advance(slots, INSERT_MS)
+    assert day.floppy_inserted and not day.mixer_intro_seen
+    assert slots.phase == "pc"
+    advance(GLASS)
+    advance(GLASS)
+    assert slots.selected == 2
+    advance(EXECUTE)
+    assert slots.confirming and slots.answer == 1
+    slots.handle_events(_click(ANSWER[1].center) if mouse else [_key(pygame.K_ESCAPE)])
+    assert not slots.confirming and slots.phase == "ready"
+    slots.handle_events(_click(CANCEL.center) if mouse else [_key(pygame.K_ESCAPE)])
+    assert _advance(slots, 2700) == "cancel_slot"
+    slots.cleanup()
+    slots.on_enter()
+    assert slots._frame() == "pc"
+    _ready(slots)
+    slots.cleanup()
+
+
+def test_access_failure_and_release_across_cuts():
+    pygame.init()
+    screen = pygame.display.set_mode((640,480))
+    calls = []
+    slots = SaveSlotScreen(screen,mode="save",save_manager=_SlotManager(),
+                           save_callback=lambda name: calls.append(name) or False)
+    _ready(slots)
+    slots.handle_events([_key()])
+    down,up = _click(EXECUTE.center)
+    slots.handle_events([down])
+    _advance(slots,ACCESS_MS)
+    slots.handle_events([up])
+    assert slots.phase == "ready" and calls == ["saveslot_01"]
+    assert "保存できません" in slots.message
+    slots.handle_events([_key(pygame.K_DOWN)])
+    assert slots.selected == 1 and not slots.message
+
+
+def test_empty_load_and_distinct_damaged_slots():
+    pygame.init()
+    screen = pygame.display.set_mode((640,480))
+    manager = _SlotManager()
+    slots = SaveSlotScreen(screen,mode="load",save_manager=manager)
+    _ready(slots)
+    assert slots.selected == -1 and slots.message
+    slots.handle_events([_key()])
+    assert slots.phase == "ready"
+    manager.existing.update(("saveslot_01", "saveslot_02", "saveslot_03"))
+    slots.access_error = lambda name,mode: {"saveslot_01":"旧形式です", "saveslot_02":"破損"}.get(name)
+    slots.refresh()
+    assert slots.slots[0].label == "旧形式" and slots.slots[1].label == "破損データ"
+    assert slots.selected == 2 and slots.slots[2].thumbnail is None
+    slots.handle_events(_click(ROWS[9].center))
+    assert slots.selected == 2
+    slots.handle_events([_key(pygame.K_UP)])
+    slots.handle_events([_key()])
+    assert slots.message == "破損" and slots.phase == "ready"
 
 
 class _Scroll:
@@ -379,3 +492,73 @@ def test_application_saves_dialogue_resume_state_with_pre_option_frame(
     assert resume["mode"] == "dialogue"
     assert resume["dialogue"]["paragraph_index"] == 7
     assert thumbnail.get_at((20, 20))[:3] == (90, 80, 70)
+
+def test_camera_holds_and_disk_lock_cue(monkeypatch):
+    pygame.init()
+    now = 0
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: now)
+    slots = SaveSlotScreen(pygame.display.set_mode((640, 480)), mode="save",
+                           day_state=DayState(date(1999, 6, 6), ()), save_manager=_SlotManager())
+    sounds = []
+    monkeypatch.setattr(slots.audio, "play", lambda name, *args: sounds.append(name))
+    for now in (0, 1450, 1649):
+        slots.handle_events([])
+        assert slots.phase == "pc" and slots._frame() == "pc_fd"
+    now = 1650
+    slots.handle_events([])
+    slots.intro.skip_text()
+    slots.handle_events([_key()])
+    slots.handle_events([_key()])
+    sounds.clear()
+    start = now
+    for offset, shot in [(0, "pc_fd"), (250, "insert1"), (759, "insert1"), (760, "insert1"),
+                         (940, "insert2"), (1100, "insert3"), (1240, "drive"), (1979, "drive"),
+                         (1980, "pc"), (3079, "pc"), (3080, "approach2")]:
+        now = start + offset
+        slots.handle_events([])
+        assert slots._frame() == shot
+        assert slots.day.floppy_inserted == (offset >= 1240)
+        assert sounds == (["insert"] if offset >= 760 else [])
+
+
+def test_escape_powers_down_before_retreat_and_respects_current_shot(monkeypatch):
+    pygame.init()
+    now = 0
+    monkeypatch.setattr(pygame.time, "get_ticks", lambda: now)
+    screen = pygame.display.set_mode((640, 480))
+    slots = SaveSlotScreen(screen, mode="save", save_manager=_SlotManager())
+    _ready(slots)
+    slots.render()
+    lit = screen.copy()
+    slots.handle_events([_key(pygame.K_ESCAPE)])
+    now = 260
+    assert slots.handle_events([_key()]) is None and slots._frame() == "crt_off"
+    slots.render()
+    assert screen.get_at((502, 453)).g < lit.get_at((502, 453)).g
+    assert screen.get_at((320, 182)).b < lit.get_at((320, 182)).b
+    assert screen.get_at((320, 362)).b < lit.get_at((320, 362)).b
+    for now, shot in [(640, "approach3"), (1000, "pc"), (1900, "pc")]:
+        assert slots.handle_events([_key(pygame.K_ESCAPE)]) is None
+        assert slots._frame() == shot
+    now = 2700
+    assert slots.handle_events([]) == "go_to_menu"
+    slots = SaveSlotScreen(screen, mode="load", save_manager=_SlotManager(),
+                           day_state=DayState(date(1999, 6, 6), ()))
+    slots.handle_events([_key(pygame.K_ESCAPE)])
+    assert slots._frame() == "pc_fd"
+    assert _advance(slots, 400) is None
+    assert _advance(slots, 650) == "go_to_menu"
+
+
+def test_glass_does_not_overpaint_the_four_corners_of_the_bezel():
+    from menu.load_screen import photo
+    from menu.valuestar_crt import FACE, tube
+
+    pygame.init()
+    lit = photo("crt")
+    desktop = pygame.Surface(GLASS.size)
+    display = tube(photo("crt_off"), lit).expose(desktop)
+    for x in (FACE.left, FACE.right - 1):
+        for y in (FACE.top, FACE.bottom - 1):
+            assert display.get_at((x, y)) == lit.get_at((x, y))
+    assert display.get_at(FACE.center).g < 45

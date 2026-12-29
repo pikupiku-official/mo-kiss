@@ -160,6 +160,17 @@ class _LoadingProgress:
 
 
 _active_progress = ContextVar("loading_progress", default=None)
+_window_service = ContextVar("window_service", default=None)
+
+
+@contextmanager
+def silent_loading(service_window):
+    """Keep the window responsive while the current photo or blackout stays up."""
+    token = _window_service.set(service_window)
+    try:
+        yield
+    finally:
+        _window_service.reset(token)
 
 
 @contextmanager
@@ -186,6 +197,10 @@ def loading_progress(message="読み込み中・・・", screen=None, *, present
 
 def refresh_loading_window():
     """Service the active load while waiting for a single asset."""
+    service = _window_service.get()
+    if service:
+        service()
+        return True
     progress = _active_progress.get()
     if progress is not None and isinstance(progress.screen, LoadingScreen):
         progress.screen.refresh_cursor()
@@ -195,6 +210,9 @@ def refresh_loading_window():
 
 def report_loading_progress(percent):
     """Report completed preparation work; inactive during ordinary playback."""
+    if _window_service.get():
+        refresh_loading_window()
+        return
     progress = _active_progress.get()
     if progress is not None:
         progress.update(percent)

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>モーキス　背景比較 1999</title>
+<style>
+*{box-sizing:border-box}body{background:#151718;color:#efefea;font:15px/1.6 system-ui,sans-serif;margin:0}main{max-width:1060px;padding:18px;margin:auto}header,nav,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}h1{font-size:19px;margin:0 auto 0 0}nav{margin:15px 0}button,select{font:inherit;background:#292d30;color:inherit;border:1px solid #515558;border-radius:5px;padding:5px 12px;cursor:pointer}button[aria-pressed=true]{background:#f1ba64;border-color:#f1ba64;color:#211908}figure{position:relative;margin:0 auto;width:min(100%,calc((100vh - 235px)*4/3));min-width:min(100%,480px);aspect-ratio:4/3;background:#101010;overflow:hidden}img{position:absolute;inset:0;width:100%;height:100%}figure.native{max-width:640px}#cut{position:absolute;top:0;bottom:0;width:1px;background:#f1ba64;pointer-events:none}label{color:#c9c8c1}footer{margin-top:12px}input[type=range]{flex:1;accent-color:#f1ba64;cursor:ew-resize}a{color:#f1ba64}p{font-size:14px;color:#c7c7c0;margin:10px 0}
+</style>
+<main>
+<header><h1>モーキス　背景比較 1999</h1><button id="station">国分寺駅</button><button id="road">通学路③</button></header>
+<nav><select aria-label="表示段階" id="stage"><option value="rca3">RCA 3　拡大時</option><option value="rca4">RCA 4　等倍時</option><option value="480">480p　減色後</option><option value="full">加工前</option></select>
+<label><input type="checkbox" id="native">640 × 480 で表示</label>
+<button id="before">原版</button><button id="split">左右比較</button><button id="after">1999年版</button></nav>
+<figure><img id="new" alt="1999年版"><img id="old" alt="撮影原版"><div id="cut"></div></figure>
+<footer>原版<input aria-label="比較位置" id="wipe" type="range" min="0" max="100" value="0">1999年版</footer>
+<p id="note"></p>
+<a id="master">加工前の合成画像</a>　<a id="insert"></a>　<a href="README.md">制作メモ・出典</a>
+</main>
+<script>
+const el=id=>document.getElementById(id)
+let scene='road'
+function wipe(x){
+  el('wipe').value=x
+  el('old').style.clipPath='inset(0 '+(100-x)+'% 0 0)'
+  el('cut').style.left=x+'%'
+  el('cut').hidden=x<=0||x>=100
+  for(const [id,v] of [['before',100],['after',0],['split',50]])el(id).setAttribute('aria-pressed',x==v)
+}
+function show(id){
+  scene=id
+  const road=scene==='road',stage=el('stage').value
+  for(const s of ['station','road'])el(s).setAttribute('aria-pressed',s===scene)
+  el('old').src=stage==='full'?'../../images/BG/'+(road?'通学路③.JPG':'国分寺駅構内.jpg'):scene+'-original-'+stage+'.png'
+  el('master').href=scene+'-1999.png'
+  el('new').src=stage==='full'?el('master').href:scene+'-'+stage+'.png'
+  el('insert').href=scene+'-insert.png'
+  el('insert').textContent=road?'GX81 切り抜き':'201系 車体側面'
+  el('note').textContent=road?'GX81後期グランデを手前の車線に配置。車と信号は実物資料を参照して生成。歩行者は撮影原版のままです。':'201系の形式写真を参照して生成した側面を4扉に修正。乗客は撮影時の位置と向きを維持。柱の駅名標は当時の推定復元。'
+  document.querySelector('figure').classList.toggle('native',el('native').checked)
+}
+for(const id of ['station','road'])el(id).onclick=()=>show(id)
+for(const id of ['stage','native'])el(id).onchange=()=>show(scene)
+el('wipe').oninput=e=>wipe(+e.target.value)
+el('before').onclick=()=>wipe(100)
+el('after').onclick=()=>wipe(0)
+el('split').onclick=()=>wipe(50)
+show(scene);wipe(0)
+</script></html>
+
